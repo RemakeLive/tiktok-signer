@@ -3,7 +3,7 @@ import test from 'node:test';
 import { decodeWebcastEvent, webcastMethods, decodeEvent } from '../dist/index.js';
 
 test('all registered room methods decode, including the Digg alias', () => {
-  assert.equal(webcastMethods.length, 81);
+  assert.equal(webcastMethods.length, 92);
   for (const method of webcastMethods) {
     const decoded = decodeWebcastEvent(method, new Uint8Array());
     assert.equal(decoded?.method, method);

@@ -6,6 +6,7 @@ import "webcast/message_proto.proto";
 import "webcast/model/base/messages.proto";
 import "webcast/model/base/user_2.proto";
 import "webcast/model/color_group.proto";
+import "webcast/linkmic/common.proto";
 import "webcast/model/message/common.proto";
 import "webcast/model/message/messages.proto";
 import "webcast/shared/message.proto";
@@ -303,4 +304,280 @@ message GuessWidgets {
 message WebcastGameGuessWidgetsMessage {
   shared.message.CommonMessageData common = 1;
   GuessWidgets guess_widgets = 2;
+}
+
+// Second vendoring pass: ten further Studio 1.42.0 descriptors from
+// static/js/17507.2cb029e0.js. Enum-typed descriptor fields stay signed
+// numbers, and nested types already present in the pinned schema
+// (WebcastGiftMessage, GameAction, LinkerMediaChangeOperator, GuessText)
+// are reused instead of redefined.
+
+// BindingGiftMessage has no data_annotation in the chunk; the wire name
+// follows the Webcast-prefix convention attested by the interactiveGame
+// enum entry BindingGiftMessage.
+message WebcastBindingGiftMessage {
+  WebcastGiftMessage msg = 1;
+  shared.message.CommonMessageData common = 2;
+}
+
+// SubscriptionNotifyMessage likewise has no annotation in 17507; the wire
+// name WebcastSubscriptionNotifyMessage is attested verbatim in
+// static/js/async/92807.871668d1.js (common.method assignment). Distinct
+// from the pinned WebcastSubNotifyMessage.
+message WebcastSubscriptionNotifyMessage {
+  shared.message.CommonMessageData common = 1;
+  base.user.User user = 2;
+  int32 exhibition_type = 3;
+}
+
+message WebcastAnchorGetSubQuotaMessage {
+  shared.message.CommonMessageData common = 1;
+  string description = 2;
+}
+
+// The SubCapsuleMessage descriptor key carries the annotation
+// "(data_annotation).name":"WebcastSubscriptionGuideMessage", while the
+// interactiveGame enum attests only the short type name SubCapsuleMessage
+// (no Webcast-prefixed literal occurs in the installed JS). Both layouts
+// are therefore vendored identically and both wire names dispatch to the
+// SubCapsule normaliser; see studio.rs.
+message WebcastSubCapsuleMessage {
+  shared.message.CommonMessageData common = 1;
+  common.Text description = 2;
+  common.Text btn_name = 3;
+  string btn_url = 4;
+  string capsule_scene = 5;
+  int64 from_user_id = 6;
+}
+
+message WebcastSubscriptionGuideMessage {
+  shared.message.CommonMessageData common = 1;
+  common.Text description = 2;
+  common.Text btn_name = 3;
+  string btn_url = 4;
+  string capsule_scene = 5;
+  int64 from_user_id = 6;
+}
+
+message WebcastGameReqSetGuessMessage {
+  shared.message.CommonMessageData common = 1;
+  common.Text toast_context = 2;
+  string request_cnt_str = 3;
+  string limit_supremacy_str = 4;
+  string capsule_cnt_str = 5;
+}
+
+message GameRevenueTipButton {
+  int32 jump_page = 1;
+  common.Text button_text = 2;
+  string action_schema = 3;
+}
+
+// Thirteen descriptor fields: ids 1-12 plus common at 100. The reused
+// pinned GameAction carries descriptor fields 1-5; its field 6 (icon)
+// stays in the retained raw envelope only.
+message WebcastGameRevenueTipsMessage {
+  int64 rule_id = 1;
+  common.Text tips_text = 2;
+  repeated string fillin_text = 3;
+  GameAction action = 4;
+  int64 priority = 5;
+  int64 show_duration_inapp = 6;
+  int64 show_duration_outapp = 7;
+  common.Text button_text = 8;
+  common.Text title_text = 9;
+  map<string, string> extra = 10;
+  string category_id = 11;
+  repeated GameRevenueTipButton buttons = 12;
+  shared.message.CommonMessageData common = 100;
+}
+
+message GuessOptionStats {
+  int64 member_num = 1;
+  int64 points_num = 2;
+  float bonus_odds = 3;
+}
+
+message GuessOptions {
+  GuessText text = 1;
+  GuessOptionStats guess_option_stats = 2;
+  int64 serial_num = 3;
+  string option_id_str = 4;
+}
+
+message GuessTemplate {
+  int64 template_id_str = 1;
+  GuessText title = 2;
+  repeated GuessOptions guess_options = 3;
+  string game_type_name = 4;
+  int64 audit_status = 5;
+  int64 audit_detail = 6;
+}
+
+message WebcastGuessQuestionAuditMessage {
+  shared.message.CommonMessageData common = 1;
+  GuessTemplate guess_template = 2;
+}
+
+message AudienceReserveUserInfo {
+  int64 user_id = 1;
+  int64 reserve_id = 2;
+}
+
+message AudienceReserveContent {
+  int64 from_user_id = 1;
+  base.user.User user = 2;
+}
+
+message AudienceCancelContent {
+  int64 from_user_id = 1;
+  base.user.User user = 2;
+}
+
+message AudienceReplyContent {
+  int64 from_user_id = 1;
+}
+
+message AudienceRejectContent {
+  int64 from_user_id = 1;
+}
+
+message WebcastAudienceReserveUserStateMessage {
+  shared.message.CommonMessageData common = 1;
+  int64 room_id = 2;
+  int32 type = 3;
+  AudienceReserveUserInfo audience_reserve_user_info = 4;
+  AudienceReserveContent audience_reserve_content = 100;
+  AudienceCancelContent audience_cancel_content = 101;
+  AudienceReplyContent audience_reply_content = 102;
+  AudienceRejectContent audience_reject_content = 103;
+}
+
+message ShowConfig {
+  int64 duration_per_guest = 1;
+  bool allow_open_mic_freely = 2;
+  int64 transition_duration_of_config = 3;
+}
+
+// Placeholder for webcast.data.User.EnigmaInfo, whose inner layout is not
+// vendored here; presence stays observable without inventing fields.
+message LiveShowUserEnigmaInfo {}
+
+message ShowListUser {
+  int64 user_id = 1;
+  int32 status = 2;
+  int32 order = 3;
+  int64 show_start_time = 4;
+  string nickname = 5;
+  base.ImageModel avatar_thumb = 6;
+  int64 score = 7;
+  string linkmic_id_str = 8;
+  LiveShowUserEnigmaInfo enigma_info = 9;
+}
+
+message TransitionInfo {
+  int64 user_id = 1;
+  string linkmic_id_str = 2;
+  string nickname = 3;
+  base.ImageModel avatar_thumb = 4;
+  int64 transition_duration_of_current = 5;
+  int64 transition_start_time = 6;
+}
+
+message ShowContent {
+  int64 room_id = 1;
+  int64 channel_id = 2;
+  int64 show_id = 3;
+  int32 show_status = 4;
+  int64 version = 5;
+  int64 show_create_time = 6;
+  ShowConfig show_config = 7;
+  repeated ShowListUser showing_and_ready_list = 9;
+  repeated ShowListUser finished_list = 10;
+  TransitionInfo transition_info = 11;
+}
+
+// Descriptor field 4 is spelled showUserFinishReason; normalised to
+// snake_case here (wire numbers are unaffected).
+message WebcastLiveShowMessage {
+  shared.message.CommonMessageData common = 1;
+  int32 message_type = 2;
+  ShowContent show_content = 3;
+  int32 show_user_finish_reason = 4;
+  .webcast.linkmic.common.LinkerMediaChangeOperator operator_user_info = 5;
+}
+
+message PlayTogetherTemplateV2 {
+  string template_id = 1;
+  int32 template_type = 2;
+  int32 template_config_id = 3;
+  string title = 4;
+  string description = 5;
+  string apply_note = 6;
+  string send_message = 7;
+  int32 connect_type = 8;
+  int32 status = 9;
+  int32 apply_limit_type = 10;
+  string icon_url = 11;
+  string icon_url_dark_mode = 12;
+  int64 review_not_pass_fields = 13;
+}
+
+message PlayTogetherBasicInfo {
+  string play_together_id = 1;
+  string description = 2;
+  string apply_note = 3;
+  int32 status = 4;
+  int32 apply_limit_type = 5;
+  int64 apply_user_num = 6;
+  bool is_applying = 7;
+  int64 creator_id = 8;
+  string creator_avatar = 9;
+  string creator_nick_name = 10;
+  int64 business_version = 11;
+  PlayTogetherTemplateV2 template_info = 12;
+  bool is_open_bulletin_board = 13;
+}
+
+message PtEnigmaInfo {
+  bool is_enigma_mask_on = 1;
+}
+
+message PlayTogetherMember {
+  string user_id = 1;
+  string avatar = 2;
+  string nick_name = 3;
+  string apply_message = 4;
+  int64 apply_time = 5;
+  int64 accept_time = 6;
+  string relation_tag = 7;
+  int32 relation_tag_enum = 8;
+  bool is_send_gift = 9;
+  int64 rank_point = 10;
+  bool is_recent_picked = 11;
+  int64 application_id = 12;
+  bool is_creator_follow = 13;
+  string application_id_str = 14;
+  PtEnigmaInfo enigma_info = 15;
+}
+
+message PlayTogetherListChangeContent {
+  repeated PlayTogetherMember apply_list_members = 1;
+  repeated PlayTogetherMember history_list_members = 2;
+  repeated PlayTogetherMember pick_list_members = 3;
+  int64 service_time = 4;
+}
+
+message PlayTogetherPermitNoticeContent {
+  int32 permit_type = 1;
+  int64 pick_time = 2;
+  int64 service_time = 3;
+}
+
+message WebcastPlayTogetherMessage {
+  shared.message.CommonMessageData common = 1;
+  int32 message_type = 2;
+  PlayTogetherBasicInfo basic_info = 3;
+  PlayTogetherListChangeContent list_change_content = 4;
+  PlayTogetherPermitNoticeContent permit_notice_content = 5;
 }

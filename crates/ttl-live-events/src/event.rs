@@ -675,6 +675,17 @@ pub struct RoomPinEvent {
     /// Raw `pin_msg_id` of the pinned message.
     pub pin_msg_id: i64,
     pub ec_streamer_key: String,
+    /// `common.msg_id` of the pinned nested message — the
+    /// `content_msg_id` argument of Studio's `webcast/room/pin_cancel`
+    /// call (`cancelCurrentPin` in 94598, via `_getSourceMsgId`, which
+    /// reads only chat, then social, then gift `common.msgId`).
+    /// Member and like block ids are never consulted: Studio sends an
+    /// empty id for member/like pins, so a pin carrying only those
+    /// blocks yields `None` here (rendered as `""` by the kit). Proto3
+    /// cannot distinguish an absent id from zero, so the first
+    /// non-zero id among the three wins and absence is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_msg_id: Option<i64>,
     /// The pinned message, normalised. `None` when no nested block arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Box<LiveEvent>>,
@@ -3928,6 +3939,16 @@ pub enum LiveEvent {
     GameGuessPinCard(GameGuessPinCardEvent),
     GameGuessToast(GameGuessToastEvent),
     GameGuessWidgets(GameGuessWidgetsEvent),
+    BindingGift(BindingGiftEvent),
+    SubscriptionNotify(SubscriptionNotifyEvent),
+    AnchorGetSubQuota(AnchorGetSubQuotaEvent),
+    SubCapsule(SubCapsuleEvent),
+    GameReqSetGuess(GameReqSetGuessEvent),
+    GameRevenueTips(GameRevenueTipsEvent),
+    GuessQuestionAudit(GuessQuestionAuditEvent),
+    AudienceReserveUserState(AudienceReserveUserStateEvent),
+    LiveShow(LiveShowEvent),
+    PlayTogether(PlayTogetherEvent),
     /// A system message (`WebcastSystemMessage`).
     System(SystemEvent),
     /// A cohost layout update (`WebcastCohostLayoutUpdateMessage`).
@@ -4044,6 +4065,19 @@ impl LiveEvent {
             Self::GameGuessPinCard(_) => crate::method::GAME_GUESS_PIN_CARD,
             Self::GameGuessToast(_) => crate::method::GAME_GUESS_TOAST,
             Self::GameGuessWidgets(_) => crate::method::GAME_GUESS_WIDGETS,
+            Self::BindingGift(_) => crate::method::BINDING_GIFT,
+            Self::SubscriptionNotify(_) => crate::method::SUBSCRIPTION_NOTIFY,
+            Self::AnchorGetSubQuota(_) => crate::method::ANCHOR_GET_SUB_QUOTA,
+            // Both wire names dispatch to this variant (see
+            // `studio::sub_capsule`); the annotation name is primary,
+            // mirroring the Digg alias where method() reports LIKE.
+            Self::SubCapsule(_) => crate::method::SUBSCRIPTION_GUIDE,
+            Self::GameReqSetGuess(_) => crate::method::GAME_REQ_SET_GUESS,
+            Self::GameRevenueTips(_) => crate::method::GAME_REVENUE_TIPS,
+            Self::GuessQuestionAudit(_) => crate::method::GUESS_QUESTION_AUDIT,
+            Self::AudienceReserveUserState(_) => crate::method::AUDIENCE_RESERVE_USER_STATE,
+            Self::LiveShow(_) => crate::method::LIVE_SHOW,
+            Self::PlayTogether(_) => crate::method::PLAY_TOGETHER,
             Self::System(_) => crate::method::SYSTEM,
             Self::CohostLayoutUpdate(_) => crate::method::COHOST_LAYOUT_UPDATE,
             Self::BattleGameplay(_) => crate::method::BATTLE_GAMEPLAY,
@@ -4145,6 +4179,16 @@ impl LiveEvent {
             | Self::GameGuessPinCard(_)
             | Self::GameGuessToast(_)
             | Self::GameGuessWidgets(_)
+            | Self::BindingGift(_)
+            | Self::SubscriptionNotify(_)
+            | Self::AnchorGetSubQuota(_)
+            | Self::SubCapsule(_)
+            | Self::GameReqSetGuess(_)
+            | Self::GameRevenueTips(_)
+            | Self::GuessQuestionAudit(_)
+            | Self::AudienceReserveUserState(_)
+            | Self::LiveShow(_)
+            | Self::PlayTogether(_)
             | Self::System(_)
             | Self::CohostLayoutUpdate(_)
             | Self::BattleGameplay(_)

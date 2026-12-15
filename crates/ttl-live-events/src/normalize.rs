@@ -734,6 +734,7 @@ pub(crate) fn question(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> 
 pub(crate) fn room_pin(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
     let message = WebcastRoomPinMessage::decode(payload)?;
     let pinned = pinned_event(&message);
+    let content_msg_id = pinned_content_msg_id(&message);
     Ok(LiveEvent::RoomPin(RoomPinEvent {
         operator: EventUser::normalize(message.operator.as_ref()),
         action: message.action,
@@ -742,8 +743,40 @@ pub(crate) fn room_pin(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> 
         display_duration: message.display_duration,
         pin_msg_id: message.pin_msg_id,
         ec_streamer_key: message.ec_streamer_key,
+        content_msg_id,
         pinned,
     }))
+}
+
+/// The pinned message's `common.msg_id`: the `content_msg_id` argument
+/// of Studio's `POST webcast/room/pin_cancel/` call. Traced in Studio
+/// 1.42.0 chunk 94598 (`cancelCurrentPin` -> `_getSourceMsgId`, which
+/// reads only chat, social, then gift `common.msgId` of the retained
+/// pin payload, alongside `pin_msg_id` and `method` from the same pin
+/// message). Member and like ids are never consulted: Studio sends an
+/// empty id for member/like pins, so a pin carrying only those blocks
+/// yields `None` here too (the kit renders that as `""`). Proto3
+/// cannot distinguish an absent id from zero, so the first non-zero
+/// id among the three wins and no usable id yields `None`.
+fn pinned_content_msg_id(message: &WebcastRoomPinMessage) -> Option<i64> {
+    let nested = [
+        message
+            .chat_message
+            .as_ref()
+            .and_then(|m| m.common.as_ref())
+            .map(|c| c.msg_id),
+        message
+            .social_message
+            .as_ref()
+            .and_then(|m| m.common.as_ref())
+            .map(|c| c.msg_id),
+        message
+            .gift_message
+            .as_ref()
+            .and_then(|m| m.common.as_ref())
+            .map(|c| c.msg_id),
+    ];
+    nested.into_iter().flatten().find(|id| *id != 0)
 }
 
 /// Normalises the pinned nested message with its standalone normaliser.

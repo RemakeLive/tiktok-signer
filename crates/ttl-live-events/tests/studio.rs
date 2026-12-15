@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use ttl_live_events::{
     decode_event_envelope, method::*, AuditReport, EventBatch, JsonMode, LiveEvent,
-    NormalizationStatus as Status, MAX_FEATURE_PROPERTIES, MAX_STUDIO_ITEMS,
+    NormalizationStatus as Status, MAX_EXTRA_ENTRIES, MAX_FEATURE_PROPERTIES, MAX_STUDIO_ITEMS,
 };
 use ttl_sign_core::proto::Writer;
 
@@ -338,4 +338,338 @@ fn reduced_gallery_and_fans_guidance_match_recorded_shapes() {
             "container_text":null,"has_link":false,"extra_count":"3"
         }}),
     );
+}
+
+fn text_of(s: &str) -> Vec<u8> {
+    bytes(Writer::new().str_field(2, s))
+}
+
+#[test]
+fn second_pass_vendored_messages_normalize() {
+    // BindingGift nests a full gift message; assert structurally instead
+    // of comparing the whole nested GiftEvent JSON.
+    let binding = decode_event_envelope(
+        BINDING_GIFT,
+        9,
+        false,
+        &nested(1, Writer::new().u64_field(2, 99)),
+    );
+    assert_eq!(binding.normalization_status, Status::Normalized);
+    assert!(binding.schema.is_known());
+    let LiveEvent::BindingGift(e) = binding.normalized().unwrap() else {
+        panic!("expected binding gift");
+    };
+    assert_eq!(e.gift.as_ref().map(|g| g.gift_id), Some(99));
+
+    check(
+        SUBSCRIPTION_NOTIFY,
+        bytes(Writer::new().u64_field(3, 1)),
+        json!({"type":"subscription_notify","exhibition_type":"1"}),
+    );
+    check(
+        ANCHOR_GET_SUB_QUOTA,
+        bytes(Writer::new().str_field(2, "quota")),
+        json!({"type":"anchor_get_sub_quota","description":"quota"}),
+    );
+    check(
+        SUBSCRIPTION_GUIDE,
+        bytes(
+            Writer::new()
+                .bytes_field(2, &text_of("desc"))
+                .bytes_field(3, &text_of("join"))
+                .str_field(4, "https://example.test/btn")
+                .str_field(5, "scene-x")
+                .u64_field(6, 7),
+        ),
+        json!({"type":"sub_capsule","description":"desc","btn_name":"join","btn_url":"https://example.test/btn","capsule_scene":"scene-x","from_user_id":"7"}),
+    );
+    check(
+        GAME_REQ_SET_GUESS,
+        bytes(
+            Writer::new()
+                .bytes_field(2, &text_of("toast"))
+                .str_field(3, "10")
+                .str_field(4, "limit")
+                .str_field(5, "caps"),
+        ),
+        json!({"type":"game_req_set_guess","toast_context":"toast","request_cnt_str":"10","limit_supremacy_str":"limit","capsule_cnt_str":"caps"}),
+    );
+    let action = bytes(
+        Writer::new()
+            .u64_field(1, 1)
+            .u64_field(2, 15)
+            .u64_field(3, 5)
+            .str_field(5, "act"),
+    );
+    let button = bytes(
+        Writer::new()
+            .u64_field(1, 14)
+            .bytes_field(2, &text_of("go"))
+            .str_field(3, "sch"),
+    );
+    // Descriptor field 10 (`extra`) is a map: each entry is a nested
+    // message with key at 1 and value at 2, repeated per entry.
+    let extra_alpha = bytes(Writer::new().str_field(1, "alpha").str_field(2, "one"));
+    let extra_beta = bytes(Writer::new().str_field(1, "beta").str_field(2, "two"));
+    check(
+        GAME_REVENUE_TIPS,
+        bytes(
+            Writer::new()
+                .u64_field(1, 7)
+                .bytes_field(2, &text_of("tips"))
+                .str_field(3, "a")
+                .str_field(3, "b")
+                .bytes_field(4, &action)
+                .u64_field(5, 99)
+                .u64_field(6, 30)
+                .u64_field(7, 60)
+                .bytes_field(8, &text_of("btn"))
+                .bytes_field(9, &text_of("ttl"))
+                .bytes_field(10, &extra_alpha)
+                .bytes_field(10, &extra_beta)
+                .str_field(11, "cat")
+                .bytes_field(12, &button)
+                .bytes_field(100, &[]),
+        ),
+        json!({"type":"game_revenue_tips","rule_id":"7","tips_text":"tips","fillin_count":"2","fillin_texts":["a","b"],"action":{"action_type":"1","jump_page":"15","follow_user_id":"5","action_schema":"act"},"priority":"99","show_duration_inapp":"30","show_duration_outapp":"60","button_text":"btn","title_text":"ttl","extra_count":"2","extra":{"alpha":"one","beta":"two"},"category_id":"cat","button_count":"1","buttons":[{"jump_page":"14","button_text":"go","action_schema":"sch"}]}),
+    );
+    let option = bytes(
+        Writer::new()
+            .bytes_field(1, &bytes(Writer::new().str_field(2, "A")))
+            .bytes_field(2, &bytes(Writer::new().u64_field(1, 3).u64_field(2, 4)))
+            .u64_field(3, 1)
+            .str_field(4, "o1"),
+    );
+    let template = bytes(
+        Writer::new()
+            .u64_field(1, 42)
+            .bytes_field(2, &bytes(Writer::new().bytes_field(4, &text_of("T"))))
+            .bytes_field(3, &option)
+            .str_field(4, "g")
+            .u64_field(5, 2)
+            .u64_field(6, 3),
+    );
+    check(
+        GUESS_QUESTION_AUDIT,
+        bytes(Writer::new().bytes_field(2, &template)),
+        json!({"type":"guess_question_audit","template_id_str":"42","title":"T","game_type_name":"g","audit_status":"2","audit_detail":"3","option_count":"1","options":[{"text":"A","serial_num":"1","option_id_str":"o1","member_num":"3","points_num":"4"}]}),
+    );
+    check(
+        AUDIENCE_RESERVE_USER_STATE,
+        bytes(
+            Writer::new()
+                .u64_field(2, 7)
+                .u64_field(3, 1)
+                .bytes_field(4, &bytes(Writer::new().u64_field(1, 11).u64_field(2, 22)))
+                .bytes_field(100, &bytes(Writer::new().u64_field(1, 33)))
+                .bytes_field(101, &bytes(Writer::new().u64_field(1, 44)))
+                .bytes_field(102, &bytes(Writer::new().u64_field(1, 55)))
+                .bytes_field(103, &bytes(Writer::new().u64_field(1, 66))),
+        ),
+        json!({"type":"audience_reserve_user_state","room_id":"7","reserve_type":"1","user_id":"11","reserve_id":"22","reserve_from_user_id":"33","cancel_from_user_id":"44","reply_from_user_id":"55","reject_from_user_id":"66"}),
+    );
+    let show_user = bytes(Writer::new().u64_field(1, 11).str_field(5, "nick"));
+    let show_content = bytes(
+        Writer::new()
+            .u64_field(1, 7)
+            .u64_field(3, 9)
+            .bytes_field(7, &bytes(Writer::new().u64_field(1, 60)))
+            .bytes_field(9, &show_user),
+    );
+    check(
+        LIVE_SHOW,
+        bytes(
+            Writer::new()
+                .u64_field(2, 3)
+                .bytes_field(3, &show_content)
+                .u64_field(4, 5)
+                .bytes_field(
+                    5,
+                    &bytes(
+                        Writer::new()
+                            .u64_field(1, 21)
+                            .u64_field(2, 1)
+                            .str_field(3, "op")
+                            .str_field(4, "disp"),
+                    ),
+                ),
+        ),
+        json!({"type":"live_show","message_type":"3","show_user_finish_reason":"5","operator":{"user_id":"21","operator_type":"1","nick_name":"op","display_id":"disp"},"show":{"room_id":"7","channel_id":"0","show_id":"9","show_status":"0","version":"0","show_create_time":"0","duration_per_guest":"60","showing_count":"1","showing_users":[{"user_id":"11","status":"0","order":"0","nickname":"nick","score":"0","linkmic_id_str":""}],"finished_count":"0"}}),
+    );
+    let member = bytes(
+        Writer::new()
+            .str_field(1, "u1")
+            .str_field(3, "Nick")
+            .u64_field(5, 100),
+    );
+    check(
+        PLAY_TOGETHER,
+        bytes(
+            Writer::new()
+                .u64_field(2, 3)
+                .bytes_field(
+                    3,
+                    &bytes(
+                        Writer::new()
+                            .str_field(1, "pt1")
+                            .u64_field(4, 6)
+                            .u64_field(8, 31)
+                            .bytes_field(
+                                12,
+                                &bytes(Writer::new().str_field(1, "tpl").str_field(4, "TplTitle")),
+                            ),
+                    ),
+                )
+                .bytes_field(
+                    4,
+                    &bytes(Writer::new().bytes_field(1, &member).u64_field(4, 9)),
+                )
+                .bytes_field(
+                    5,
+                    &bytes(
+                        Writer::new()
+                            .u64_field(1, 1)
+                            .u64_field(2, 8)
+                            .u64_field(3, 9),
+                    ),
+                ),
+        ),
+        json!({"type":"play_together","message_type":"3","permit_notice":{"permit_type":"1","pick_time":"8","service_time":"9"},"basic_info":{"play_together_id":"pt1","description":"","apply_note":"","status":"6","apply_limit_type":"0","apply_user_num":"0","is_applying":false,"creator_id":"31","creator_nick_name":"","business_version":"0","is_open_bulletin_board":false,"template_id":"tpl","template_title":"TplTitle"},"list_change":{"apply_count":"1","apply_members":[{"user_id":"u1","nick_name":"Nick","apply_time":"100","is_send_gift":false,"application_id_str":""}],"history_count":"0","pick_count":"0","service_time":"9"}}),
+    );
+}
+
+#[test]
+fn sub_capsule_alias_dispatches_to_the_same_normaliser() {
+    let payload = bytes(
+        Writer::new()
+            .bytes_field(2, &text_of("desc"))
+            .u64_field(6, 7),
+    );
+    let envelope = decode_event_envelope(SUB_CAPSULE, 9, false, &payload);
+    assert_eq!(envelope.normalization_status, Status::Normalized);
+    assert_eq!(envelope.method(), SUB_CAPSULE);
+    assert!(envelope.schema.is_known());
+    assert!(matches!(
+        envelope.normalized(),
+        Some(LiveEvent::SubCapsule(_))
+    ));
+    assert_eq!(envelope.event.method(), SUBSCRIPTION_GUIDE);
+}
+
+#[test]
+fn game_revenue_tips_extra_map_entries_survive_and_cap() {
+    let entry = |key: &str, value: &str| bytes(Writer::new().str_field(1, key).str_field(2, value));
+    // (a) Both map entries are preserved, keyed exactly as sent.
+    let payload = bytes(
+        Writer::new()
+            .bytes_field(10, &entry("first", "1"))
+            .bytes_field(10, &entry("second", "2")),
+    );
+    let envelope = decode_event_envelope(GAME_REVENUE_TIPS, 9, false, &payload);
+    assert_eq!(envelope.normalization_status, Status::Normalized);
+    let LiveEvent::GameRevenueTips(tips) = envelope.normalized().unwrap() else {
+        panic!("expected game revenue tips");
+    };
+    assert_eq!(tips.extra_count, 2);
+    assert_eq!(tips.extra.len(), 2);
+    assert_eq!(tips.extra.get("first").map(String::as_str), Some("1"));
+    assert_eq!(tips.extra.get("second").map(String::as_str), Some("2"));
+
+    // (b) A 128-byte value needs a multi-byte length varint inside the
+    // map entry; it must still decode in full.
+    let long_value = "x".repeat(128);
+    let payload = bytes(Writer::new().bytes_field(10, &entry("long", &long_value)));
+    let envelope = decode_event_envelope(GAME_REVENUE_TIPS, 9, false, &payload);
+    assert_eq!(envelope.normalization_status, Status::Normalized);
+    let LiveEvent::GameRevenueTips(tips) = envelope.normalized().unwrap() else {
+        panic!("expected game revenue tips");
+    };
+    assert_eq!(tips.extra_count, 1);
+    assert_eq!(tips.extra.get("long").map(String::len), Some(128));
+    assert_eq!(
+        tips.extra.get("long").map(String::as_str),
+        Some(long_value.as_str())
+    );
+
+    // The cap keeps the first MAX_EXTRA_ENTRIES keys in sorted order
+    // while extra_count keeps reporting the wire total.
+    let mut writer = Writer::new();
+    for index in 0..(MAX_EXTRA_ENTRIES + 8) {
+        let key = format!("k{index:02}");
+        let value = format!("v{index:02}");
+        let entry = entry(&key, &value);
+        writer.bytes_field(10, &entry);
+    }
+    let payload = bytes(&mut writer);
+    let envelope = decode_event_envelope(GAME_REVENUE_TIPS, 9, false, &payload);
+    assert_eq!(envelope.normalization_status, Status::Normalized);
+    let LiveEvent::GameRevenueTips(tips) = envelope.normalized().unwrap() else {
+        panic!("expected game revenue tips");
+    };
+    assert_eq!(tips.extra_count, MAX_EXTRA_ENTRIES + 8);
+    assert_eq!(tips.extra.len(), MAX_EXTRA_ENTRIES);
+    assert!(tips.extra.contains_key("k00"));
+    assert!(!tips.extra.contains_key(&format!("k{MAX_EXTRA_ENTRIES:02}")));
+}
+
+#[test]
+fn room_pin_content_msg_id_follows_studio_source_order() {
+    // Studio `_getSourceMsgId` (chunk 94598) consults only chat (2),
+    // social (3), then gift (4) `common.msgId`. Member (5) and like
+    // (6) pins yield no content id, exactly as Studio sends "".
+    let nested = |msg_id: u64| {
+        bytes(Writer::new().bytes_field(1, &bytes(Writer::new().u64_field(2, msg_id))))
+    };
+    let with_blocks = |blocks: &[(u32, u64)]| {
+        let mut writer = Writer::new();
+        for (field, msg_id) in blocks {
+            let block = nested(*msg_id);
+            writer.bytes_field(*field, &block);
+        }
+        bytes(&mut writer)
+    };
+    for (field, msg_id) in [(2_u32, 777_u64), (3, 55), (4, 66)] {
+        let envelope = decode_event_envelope(ROOM_PIN, 9, false, &with_blocks(&[(field, msg_id)]));
+        assert_eq!(envelope.normalization_status, Status::Normalized);
+        let LiveEvent::RoomPin(pin) = envelope.normalized().unwrap() else {
+            panic!("expected room pin");
+        };
+        assert_eq!(pin.content_msg_id, Some(msg_id as i64), "field {field}");
+        let data: Value =
+            serde_json::from_str(&envelope.to_json(JsonMode::Normalized).unwrap()).unwrap();
+        assert_eq!(data["content_msg_id"], json!(msg_id.to_string()));
+    }
+    for field in [5_u32, 6] {
+        let envelope = decode_event_envelope(ROOM_PIN, 9, false, &with_blocks(&[(field, 55)]));
+        assert_eq!(envelope.normalization_status, Status::Normalized);
+        let LiveEvent::RoomPin(pin) = envelope.normalized().unwrap() else {
+            panic!("expected room pin");
+        };
+        assert_eq!(
+            pin.content_msg_id, None,
+            "field {field} must not supply an id"
+        );
+        let data: Value =
+            serde_json::from_str(&envelope.to_json(JsonMode::Normalized).unwrap()).unwrap();
+        assert!(data.get("content_msg_id").is_none(), "field {field}");
+    }
+    // Chat wins over gift, and social wins over gift, when several
+    // blocks ride in the same pin.
+    for (blocks, expected) in [
+        (&[(2_u32, 111_u64), (4, 333)][..], Some(111_i64)),
+        (&[(3_u32, 222_u64), (4, 333)][..], Some(222_i64)),
+    ] {
+        let envelope = decode_event_envelope(ROOM_PIN, 9, false, &with_blocks(blocks));
+        let LiveEvent::RoomPin(pin) = envelope.normalized().unwrap() else {
+            panic!("expected room pin");
+        };
+        assert_eq!(pin.content_msg_id, expected);
+    }
+    let bare = decode_event_envelope(ROOM_PIN, 9, false, &[]);
+    let LiveEvent::RoomPin(pin) = bare.normalized().unwrap() else {
+        panic!("expected room pin");
+    };
+    assert_eq!(pin.content_msg_id, None);
+    let data: Value = serde_json::from_str(&bare.to_json(JsonMode::Normalized).unwrap()).unwrap();
+    assert!(data.get("content_msg_id").is_none());
 }

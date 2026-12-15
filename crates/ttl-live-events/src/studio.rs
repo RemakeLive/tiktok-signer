@@ -7,12 +7,15 @@ use serde::{Deserialize, Serialize};
 use ttl_live_proto::messages as pb;
 
 use crate::normalize::{emote_image_url_from, room_notify_summary, text_string};
-use crate::{EventUser, LiveEvent, RoomNotifySummary};
+use crate::{EventUser, GiftEvent, LiveEvent, RoomNotifySummary};
 
 /// Maximum list length for a Studio summary. Counts refer to the complete input.
 pub const MAX_STUDIO_ITEMS: usize = 64;
 /// Limit each feature's properties before exposing them to the renderer.
 pub const MAX_FEATURE_PROPERTIES: usize = 32;
+/// Limit each `GameRevenueTips` extra entry before exposing it to the
+/// renderer. The total entry count stays on the event next to the map.
+pub const MAX_EXTRA_ENTRIES: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentTrayEvent {
@@ -509,5 +512,523 @@ pub(crate) fn game_guess_widgets(bytes: &[u8]) -> Result<LiveEvent, prost::Decod
                 }
             })
             .collect(),
+    }))
+}
+
+/// A gift bound to a subscription (descriptor `BindingGiftMessage`).
+/// The nested gift is normalised with the standalone gift normaliser, as
+/// with a pinned message; `None` when no `msg` block arrived.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingGiftEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift: Option<Box<GiftEvent>>,
+}
+
+pub(crate) fn binding_gift(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastBindingGiftMessage::decode(bytes)?;
+    let gift = m.msg.and_then(|gift_message| {
+        let encoded = gift_message.encode_to_vec();
+        match crate::normalize::gift(&encoded) {
+            Ok(LiveEvent::Gift(gift)) => Some(gift),
+            _ => None,
+        }
+    });
+    Ok(LiveEvent::BindingGift(BindingGiftEvent { gift }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionNotifyEvent {
+    pub user: EventUser,
+    /// Raw `exhibition_type` (descriptor enum: 0 default, 1 fold,
+    /// 2 public screen); kept numeric.
+    pub exhibition_type: i32,
+}
+
+pub(crate) fn subscription_notify(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastSubscriptionNotifyMessage::decode(bytes)?;
+    Ok(LiveEvent::SubscriptionNotify(SubscriptionNotifyEvent {
+        user: EventUser::normalize(m.user.as_ref()),
+        exhibition_type: m.exhibition_type,
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnchorGetSubQuotaEvent {
+    pub description: String,
+}
+
+pub(crate) fn anchor_get_sub_quota(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastAnchorGetSubQuotaMessage::decode(bytes)?;
+    Ok(LiveEvent::AnchorGetSubQuota(AnchorGetSubQuotaEvent {
+        description: m.description,
+    }))
+}
+
+/// Subscription-guide capsule (descriptor key `SubCapsuleMessage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubCapsuleEvent {
+    pub description: String,
+    pub btn_name: String,
+    pub btn_url: String,
+    pub capsule_scene: String,
+    pub from_user_id: i64,
+}
+
+// Wire-name decision: the 17507 descriptor for key SubCapsuleMessage
+// carries annotation name WebcastSubscriptionGuideMessage (the only
+// direct wire-name evidence; annotations elsewhere equal the wire
+// method), while the interactiveGame enum attests only the short type
+// name SubCapsuleMessage and no Webcast-prefixed literal occurs in the
+// installed JS. Both method names therefore dispatch here (like the
+// Digg alias) and LiveEvent::method() reports the annotation name. Both
+// proto layouts are identical, so one decode serves both.
+pub(crate) fn sub_capsule(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastSubCapsuleMessage::decode(bytes)?;
+    Ok(LiveEvent::SubCapsule(SubCapsuleEvent {
+        description: text_string(m.description.as_ref()),
+        btn_name: text_string(m.btn_name.as_ref()),
+        btn_url: m.btn_url,
+        capsule_scene: m.capsule_scene,
+        from_user_id: m.from_user_id,
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameReqSetGuessEvent {
+    pub toast_context: String,
+    pub request_cnt_str: String,
+    pub limit_supremacy_str: String,
+    pub capsule_cnt_str: String,
+}
+
+pub(crate) fn game_req_set_guess(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastGameReqSetGuessMessage::decode(bytes)?;
+    Ok(LiveEvent::GameReqSetGuess(GameReqSetGuessEvent {
+        toast_context: text_string(m.toast_context.as_ref()),
+        request_cnt_str: m.request_cnt_str,
+        limit_supremacy_str: m.limit_supremacy_str,
+        capsule_cnt_str: m.capsule_cnt_str,
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameActionSummary {
+    /// Raw `action_type` enum value; kept numeric.
+    pub action_type: i32,
+    /// Raw `jump_page` enum value; kept numeric.
+    pub jump_page: i32,
+    pub follow_user_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_user: Option<EventUser>,
+    pub action_schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameRevenueTipButtonSummary {
+    /// Raw `jump_page` enum value; kept numeric.
+    pub jump_page: i32,
+    pub button_text: String,
+    pub action_schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameRevenueTipsEvent {
+    pub rule_id: i64,
+    pub tips_text: String,
+    pub fillin_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fillin_texts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<GameActionSummary>,
+    pub priority: i64,
+    pub show_duration_inapp: i64,
+    pub show_duration_outapp: i64,
+    pub button_text: String,
+    pub title_text: String,
+    /// Total `extra` map entries on the wire, before the cap below.
+    pub extra_count: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, String>,
+    pub category_id: String,
+    pub button_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<GameRevenueTipButtonSummary>,
+}
+
+pub(crate) fn game_revenue_tips(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastGameRevenueTipsMessage::decode(bytes)?;
+    // Prost's HashMap iteration order differs across decodes. Sort by key
+    // first so the cap keeps the same entries on every decode.
+    let mut extra_entries: Vec<_> = m.extra.into_iter().collect();
+    extra_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let extra_count = extra_entries.len();
+    Ok(LiveEvent::GameRevenueTips(GameRevenueTipsEvent {
+        rule_id: m.rule_id,
+        tips_text: text_string(m.tips_text.as_ref()),
+        fillin_count: m.fillin_text.len(),
+        fillin_texts: m.fillin_text.into_iter().take(MAX_STUDIO_ITEMS).collect(),
+        action: m.action.map(|a| GameActionSummary {
+            action_type: a.action_type,
+            jump_page: a.jump_page,
+            follow_user_id: a.follow_user_id,
+            follow_user: a
+                .follow_user_info
+                .as_ref()
+                .map(|u| EventUser::normalize(Some(u))),
+            action_schema: a.action_schema,
+        }),
+        priority: m.priority,
+        show_duration_inapp: m.show_duration_inapp,
+        show_duration_outapp: m.show_duration_outapp,
+        button_text: text_string(m.button_text.as_ref()),
+        title_text: text_string(m.title_text.as_ref()),
+        extra_count,
+        extra: extra_entries.into_iter().take(MAX_EXTRA_ENTRIES).collect(),
+        category_id: m.category_id,
+        button_count: m.buttons.len(),
+        buttons: m
+            .buttons
+            .into_iter()
+            .take(MAX_STUDIO_ITEMS)
+            .map(|b| GameRevenueTipButtonSummary {
+                jump_page: b.jump_page,
+                button_text: text_string(b.button_text.as_ref()),
+                action_schema: b.action_schema,
+            })
+            .collect(),
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuessOptionSummary {
+    pub text: String,
+    pub serial_num: i64,
+    pub option_id_str: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_num: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points_num: Option<i64>,
+    // Descriptor field 3 (`bonus_odds`, float) is intentionally not
+    // carried: LiveEvent is Eq and floats are not, so the value stays
+    // in the retained raw envelope.
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuessQuestionAuditEvent {
+    /// Descriptor type is int64 despite the `_str` suffix.
+    pub template_id_str: i64,
+    pub title: String,
+    pub game_type_name: String,
+    pub audit_status: i64,
+    pub audit_detail: i64,
+    pub option_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<GuessOptionSummary>,
+}
+
+pub(crate) fn guess_question_audit(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let t = pb::WebcastGuessQuestionAuditMessage::decode(bytes)?
+        .guess_template
+        .unwrap_or_default();
+    Ok(LiveEvent::GuessQuestionAudit(GuessQuestionAuditEvent {
+        template_id_str: t.template_id_str,
+        title: guess_title(t.title),
+        game_type_name: t.game_type_name,
+        audit_status: t.audit_status,
+        audit_detail: t.audit_detail,
+        option_count: t.guess_options.len(),
+        options: t
+            .guess_options
+            .into_iter()
+            .take(MAX_STUDIO_ITEMS)
+            .map(|o| {
+                let stats = o.guess_option_stats;
+                GuessOptionSummary {
+                    text: guess_title(o.text),
+                    serial_num: o.serial_num,
+                    option_id_str: o.option_id_str,
+                    member_num: stats.as_ref().map(|s| s.member_num),
+                    points_num: stats.as_ref().map(|s| s.points_num),
+                }
+            })
+            .collect(),
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudienceReserveUserStateEvent {
+    pub room_id: i64,
+    /// Raw `type` (descriptor `AudienceReserveType`); kept numeric.
+    pub reserve_type: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_from_user_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_user: Option<EventUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_from_user_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_from_user_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_from_user_id: Option<i64>,
+}
+
+pub(crate) fn audience_reserve_user_state(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastAudienceReserveUserStateMessage::decode(bytes)?;
+    Ok(LiveEvent::AudienceReserveUserState(
+        AudienceReserveUserStateEvent {
+            room_id: m.room_id,
+            reserve_type: m.r#type,
+            user_id: m.audience_reserve_user_info.as_ref().map(|i| i.user_id),
+            reserve_id: m.audience_reserve_user_info.as_ref().map(|i| i.reserve_id),
+            reserve_from_user_id: m.audience_reserve_content.as_ref().map(|c| c.from_user_id),
+            reserve_user: m
+                .audience_reserve_content
+                .as_ref()
+                .and_then(|c| c.user.as_ref())
+                .map(|u| EventUser::normalize(Some(u))),
+            cancel_from_user_id: m.audience_cancel_content.as_ref().map(|c| c.from_user_id),
+            reply_from_user_id: m.audience_reply_content.as_ref().map(|c| c.from_user_id),
+            reject_from_user_id: m.audience_reject_content.as_ref().map(|c| c.from_user_id),
+        },
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveShowUserSummary {
+    pub user_id: i64,
+    pub status: i32,
+    pub order: i32,
+    pub nickname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    pub score: i64,
+    pub linkmic_id_str: String,
+}
+
+fn live_show_user(u: pb::ShowListUser) -> LiveShowUserSummary {
+    LiveShowUserSummary {
+        user_id: u.user_id,
+        status: u.status,
+        order: u.order,
+        nickname: u.nickname,
+        avatar_url: u.avatar_thumb.as_ref().and_then(emote_image_url_from),
+        score: u.score,
+        linkmic_id_str: u.linkmic_id_str,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveShowContentSummary {
+    pub room_id: i64,
+    pub channel_id: i64,
+    pub show_id: i64,
+    pub show_status: i32,
+    pub version: i64,
+    pub show_create_time: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_per_guest: Option<i64>,
+    pub showing_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub showing_users: Vec<LiveShowUserSummary>,
+    pub finished_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finished_users: Vec<LiveShowUserSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_user_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveShowOperatorSummary {
+    pub user_id: i64,
+    /// Raw `operator_type` enum value; kept numeric.
+    pub operator_type: i32,
+    pub nick_name: String,
+    pub display_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveShowEvent {
+    /// Raw `message_type` enum value; kept numeric.
+    pub message_type: i32,
+    /// Raw `show_user_finish_reason` enum value; kept numeric.
+    pub show_user_finish_reason: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<LiveShowContentSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<LiveShowOperatorSummary>,
+}
+
+pub(crate) fn live_show(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastLiveShowMessage::decode(bytes)?;
+    Ok(LiveEvent::LiveShow(LiveShowEvent {
+        message_type: m.message_type,
+        show_user_finish_reason: m.show_user_finish_reason,
+        show: m.show_content.map(|s| LiveShowContentSummary {
+            duration_per_guest: s.show_config.as_ref().map(|c| c.duration_per_guest),
+            showing_count: s.showing_and_ready_list.len(),
+            showing_users: s
+                .showing_and_ready_list
+                .into_iter()
+                .take(MAX_STUDIO_ITEMS)
+                .map(live_show_user)
+                .collect(),
+            finished_count: s.finished_list.len(),
+            finished_users: s
+                .finished_list
+                .into_iter()
+                .take(MAX_STUDIO_ITEMS)
+                .map(live_show_user)
+                .collect(),
+            transition_user_id: s.transition_info.as_ref().map(|t| t.user_id),
+            room_id: s.room_id,
+            channel_id: s.channel_id,
+            show_id: s.show_id,
+            show_status: s.show_status,
+            version: s.version,
+            show_create_time: s.show_create_time,
+        }),
+        operator: m.operator_user_info.map(|o| LiveShowOperatorSummary {
+            user_id: o.user_id,
+            operator_type: o.operator_type,
+            nick_name: o.nick_name,
+            display_id: o.display_id,
+        }),
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayTogetherBasicSummary {
+    pub play_together_id: String,
+    pub description: String,
+    pub apply_note: String,
+    /// Raw `status` enum value; kept numeric.
+    pub status: i32,
+    /// Raw `apply_limit_type` enum value; kept numeric.
+    pub apply_limit_type: i32,
+    pub apply_user_num: i64,
+    pub is_applying: bool,
+    pub creator_id: i64,
+    pub creator_nick_name: String,
+    pub business_version: i64,
+    pub is_open_bulletin_board: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayTogetherMemberSummary {
+    pub user_id: String,
+    pub nick_name: String,
+    pub apply_time: i64,
+    pub is_send_gift: bool,
+    pub application_id_str: String,
+}
+
+fn play_together_member(m: pb::PlayTogetherMember) -> PlayTogetherMemberSummary {
+    PlayTogetherMemberSummary {
+        user_id: m.user_id,
+        nick_name: m.nick_name,
+        apply_time: m.apply_time,
+        is_send_gift: m.is_send_gift,
+        application_id_str: m.application_id_str,
+    }
+}
+
+fn capped_members(members: Vec<pb::PlayTogetherMember>) -> (usize, Vec<PlayTogetherMemberSummary>) {
+    let count = members.len();
+    let summaries = members
+        .into_iter()
+        .take(MAX_STUDIO_ITEMS)
+        .map(play_together_member)
+        .collect();
+    (count, summaries)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayTogetherListChangeSummary {
+    pub apply_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apply_members: Vec<PlayTogetherMemberSummary>,
+    pub history_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_members: Vec<PlayTogetherMemberSummary>,
+    pub pick_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pick_members: Vec<PlayTogetherMemberSummary>,
+    pub service_time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayTogetherPermitSummary {
+    /// Raw `permit_type` enum value; kept numeric.
+    pub permit_type: i32,
+    pub pick_time: i64,
+    pub service_time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayTogetherEvent {
+    /// Raw `message_type` enum value; kept numeric.
+    pub message_type: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basic_info: Option<PlayTogetherBasicSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_change: Option<PlayTogetherListChangeSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permit_notice: Option<PlayTogetherPermitSummary>,
+}
+
+pub(crate) fn play_together(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let m = pb::WebcastPlayTogetherMessage::decode(bytes)?;
+    Ok(LiveEvent::PlayTogether(PlayTogetherEvent {
+        message_type: m.message_type,
+        basic_info: m.basic_info.map(|b| PlayTogetherBasicSummary {
+            template_id: b
+                .template_info
+                .as_ref()
+                .filter(|t| !t.template_id.is_empty())
+                .map(|t| t.template_id.clone()),
+            template_title: b
+                .template_info
+                .as_ref()
+                .filter(|t| !t.title.is_empty())
+                .map(|t| t.title.clone()),
+            play_together_id: b.play_together_id,
+            description: b.description,
+            apply_note: b.apply_note,
+            status: b.status,
+            apply_limit_type: b.apply_limit_type,
+            apply_user_num: b.apply_user_num,
+            is_applying: b.is_applying,
+            creator_id: b.creator_id,
+            creator_nick_name: b.creator_nick_name,
+            business_version: b.business_version,
+            is_open_bulletin_board: b.is_open_bulletin_board,
+        }),
+        list_change: m.list_change_content.map(|c| {
+            let (apply_count, apply_members) = capped_members(c.apply_list_members);
+            let (history_count, history_members) = capped_members(c.history_list_members);
+            let (pick_count, pick_members) = capped_members(c.pick_list_members);
+            PlayTogetherListChangeSummary {
+                apply_count,
+                apply_members,
+                history_count,
+                history_members,
+                pick_count,
+                pick_members,
+                service_time: c.service_time,
+            }
+        }),
+        permit_notice: m.permit_notice_content.map(|c| PlayTogetherPermitSummary {
+            permit_type: c.permit_type,
+            pick_time: c.pick_time,
+            service_time: c.service_time,
+        }),
     }))
 }

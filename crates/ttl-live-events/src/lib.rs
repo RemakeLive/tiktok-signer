@@ -197,6 +197,20 @@ pub mod method {
     pub const GIFT_GALLERY: &str = "WebcastGiftGalleryMessage";
     pub const FANS_EVENT: &str = "WebcastFansEventMessage";
     pub const ANCHOR_TOOL_MODIFICATION: &str = "WebcastAnchorToolModificationMessage";
+    pub const BINDING_GIFT: &str = "WebcastBindingGiftMessage";
+    pub const SUBSCRIPTION_NOTIFY: &str = "WebcastSubscriptionNotifyMessage";
+    pub const ANCHOR_GET_SUB_QUOTA: &str = "WebcastAnchorGetSubQuotaMessage";
+    /// Primary (annotation) wire name for the SubCapsule descriptor.
+    pub const SUBSCRIPTION_GUIDE: &str = "WebcastSubscriptionGuideMessage";
+    /// Enum-derived alias for the same descriptor; both names dispatch
+    /// to the SubCapsule normaliser (see `studio::sub_capsule`).
+    pub const SUB_CAPSULE: &str = "WebcastSubCapsuleMessage";
+    pub const GAME_REQ_SET_GUESS: &str = "WebcastGameReqSetGuessMessage";
+    pub const GAME_REVENUE_TIPS: &str = "WebcastGameRevenueTipsMessage";
+    pub const GUESS_QUESTION_AUDIT: &str = "WebcastGuessQuestionAuditMessage";
+    pub const AUDIENCE_RESERVE_USER_STATE: &str = "WebcastAudienceReserveUserStateMessage";
+    pub const LIVE_SHOW: &str = "WebcastLiveShowMessage";
+    pub const PLAY_TOGETHER: &str = "WebcastPlayTogetherMessage";
 }
 
 /// Errors from decoding a batch.
@@ -505,6 +519,21 @@ fn normalize_payload(
         method::GAME_GUESS_PIN_CARD => studio::game_guess_pin_card(payload).map(Some),
         method::GAME_GUESS_TOAST => studio::game_guess_toast(payload).map(Some),
         method::GAME_GUESS_WIDGETS => studio::game_guess_widgets(payload).map(Some),
+        method::BINDING_GIFT => studio::binding_gift(payload).map(Some),
+        method::SUBSCRIPTION_NOTIFY => studio::subscription_notify(payload).map(Some),
+        method::ANCHOR_GET_SUB_QUOTA => studio::anchor_get_sub_quota(payload).map(Some),
+        // Both wire names for the SubCapsule descriptor dispatch to the
+        // same normaliser; the envelope keeps the arriving method name
+        // and `LiveEvent::method()` reports SUBSCRIPTION_GUIDE.
+        method::SUBSCRIPTION_GUIDE | method::SUB_CAPSULE => studio::sub_capsule(payload).map(Some),
+        method::GAME_REQ_SET_GUESS => studio::game_req_set_guess(payload).map(Some),
+        method::GAME_REVENUE_TIPS => studio::game_revenue_tips(payload).map(Some),
+        method::GUESS_QUESTION_AUDIT => studio::guess_question_audit(payload).map(Some),
+        method::AUDIENCE_RESERVE_USER_STATE => {
+            studio::audience_reserve_user_state(payload).map(Some)
+        }
+        method::LIVE_SHOW => studio::live_show(payload).map(Some),
+        method::PLAY_TOGETHER => studio::play_together(payload).map(Some),
         method::SYSTEM => normalize::system(payload).map(Some),
         method::COHOST_LAYOUT_UPDATE => normalize::cohost_layout_update(payload).map(Some),
         method::BATTLE_GAMEPLAY => normalize::battle_gameplay(payload).map(Some),

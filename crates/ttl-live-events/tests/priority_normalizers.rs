@@ -65,12 +65,13 @@ use ttl_live_proto::messages::{
     WebcastLinkMessage, WebcastLinkMicArmies, WebcastLinkMicBattle, WebcastLinkMicBattleItemCard,
     WebcastLinkMicBattlePunishFinish, WebcastLinkMicFanTicketMethod, WebcastLinkMicMethod,
     WebcastLinkmicBattleTaskMessage, WebcastLiveGameIntroMessage, WebcastLiveIntroMessage,
-    WebcastMarqueeAnnouncementMessage, WebcastMsgDetectMessage, WebcastNoticeMessage,
-    WebcastPartnershipDropsUpdateMessage, WebcastPartnershipGameOfflineMessage,
-    WebcastPartnershipPunishMessage, WebcastPerceptionMessage, WebcastPollMessage,
-    WebcastQuestionNewMessage, WebcastRankTextMessage, WebcastRankUpdateMessage,
-    WebcastRoomMessage, WebcastRoomNotifyMessage, WebcastRoomPinMessage, WebcastRoomVerifyMessage,
-    WebcastSpeakerMessage, WebcastSubNotifyMessage, WebcastSubPinEventMessage, WebcastToastMessage,
+    WebcastMarqueeAnnouncementMessage, WebcastMemberMessage, WebcastMsgDetectMessage,
+    WebcastNoticeMessage, WebcastPartnershipDropsUpdateMessage,
+    WebcastPartnershipGameOfflineMessage, WebcastPartnershipPunishMessage,
+    WebcastPerceptionMessage, WebcastPollMessage, WebcastQuestionNewMessage,
+    WebcastRankTextMessage, WebcastRankUpdateMessage, WebcastRoomMessage, WebcastRoomNotifyMessage,
+    WebcastRoomPinMessage, WebcastRoomVerifyMessage, WebcastSpeakerMessage,
+    WebcastSubNotifyMessage, WebcastSubPinEventMessage, WebcastToastMessage,
     WebcastUnauthorizedMemberMessage, WebcastViewerPicksUpdateMessage,
 };
 use ttl_live_proto::webcast::chatroom::api::{
@@ -361,6 +362,10 @@ fn question_roundtrip() {
 fn room_pin_roundtrip_normalises_the_pinned_chat() {
     let payload = WebcastRoomPinMessage {
         chat_message: Some(WebcastChatMessage {
+            common: Some(CommonMessageData {
+                msg_id: 9001,
+                ..Default::default()
+            }),
             user: Some(user(9, "Pinned")),
             content: "pinned hello".to_owned(),
             ..Default::default()
@@ -388,6 +393,7 @@ fn room_pin_roundtrip_normalises_the_pinned_chat() {
     assert_eq!(pin.display_duration, 60);
     assert_eq!(pin.pin_msg_id, 424242);
     assert_eq!(pin.ec_streamer_key, "key-1");
+    assert_eq!(pin.content_msg_id, Some(9001));
 
     let Some(pinned) = pin.pinned.as_deref() else {
         panic!("pinned message must be normalised, got None");
@@ -409,6 +415,33 @@ fn room_pin_roundtrip_normalises_the_pinned_chat() {
     };
     assert_eq!(bare.action, 2);
     assert!(bare.pinned.is_none());
+    assert_eq!(bare.content_msg_id, None);
+
+    // Member-only pin: Studio `_getSourceMsgId` (chunk 94598) reads
+    // only chat, social, then gift ids, so the member block still
+    // normalises as the pinned event but supplies no content id.
+    let member_payload = WebcastRoomPinMessage {
+        member_message: Some(WebcastMemberMessage {
+            common: Some(CommonMessageData {
+                msg_id: 7001,
+                ..Default::default()
+            }),
+            user: Some(user(9, "PinnedMember")),
+            ..Default::default()
+        }),
+        method: "WebcastMemberMessage".to_owned(),
+        action: 1,
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let LiveEvent::RoomPin(member_pin) = decode_event(method::ROOM_PIN, &member_payload) else {
+        panic!("expected room pin");
+    };
+    assert_eq!(member_pin.content_msg_id, None);
+    assert!(matches!(
+        member_pin.pinned.as_deref(),
+        Some(LiveEvent::Member(_))
+    ));
 }
 
 #[test]

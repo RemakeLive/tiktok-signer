@@ -355,10 +355,15 @@ Node exposes the full room catalog through `decodeWebcastEvent(method, payload)`
 
 ### Schema coverage
 
-The upstream v3 tree plus the local extensions provide **779 message types**,
-including **82 registered Webcast methods**. Rust normalizes 80 room methods
-plus the Digg alias. All 1,356 observations in the [retained replay](LIVE-AUDIT.md#december-2026-replay)
-now have typed events. The dynamic listener also exposes
+The upstream v3 tree plus the local extensions provide **811 message types**
+(generated descriptor registry, including nested and map-entry types),
+including **92 registered Webcast method names**. Rust normalizes all 92
+(the Digg alias routes to Like). Of the 413 names in the Studio enum, **83
+(20.10%)** have a normalizer and **330** have neither descriptor nor
+normalizer. All **3,594 observations** in the [wider retained
+replay](LIVE-AUDIT.md#wider-replay-and-player-check-on-2026-12-15) normalized
+(**3,594/3,594**); the 10 newest methods have descriptor and synthetic-test
+coverage only and occur 0 times in that corpus. The dynamic listener also exposes
 known field names and values while retaining unknown fields structurally; the generated types
 are also available under `ttl_live_proto::v3` for trusted, explicit decoding.
 
