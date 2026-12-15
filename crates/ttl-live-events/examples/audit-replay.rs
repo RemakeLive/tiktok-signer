@@ -1,7 +1,8 @@
 //! Replay private decompressed batches and verify representation parity without printing content.
 use std::{collections::BTreeMap, path::PathBuf};
 use ttl_live_events::{
-    decode_batch, decode_batch_with_mode, AuditReport, CoverageReport, DecodeMode,
+    decode_batch, decode_batch_with_mode, representation_parity, AuditReport, CoverageReport,
+    DecodeMode,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,6 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if paths.is_empty() {
         return Err("no captured batches".into());
     }
+    let batches_total = paths.len();
+    let mut batches_parity_checked = 0usize;
     let mut report = AuditReport::default();
     // Optional private JSONL for independent SDK comparison; never print event content.
     let mut event_output = if let Some(path) = std::env::args().nth(2) {
@@ -108,6 +111,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        batches_parity_checked += 1;
     }
     let coverage = CoverageReport::from_audit_report(&report);
     // Percentages are derived from NormalizationStatus counts, never
@@ -126,7 +130,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "unknown": coverage.unknown, "unknown_percent": coverage.unknown_percent(),
                 "total": coverage.total, "summary": coverage.to_string(),
             },
-            "batch_errors": errors, "representation_parity": "passed"
+            "batch_errors": errors, "batches_total": batches_total,
+            "batches_parity_checked": batches_parity_checked,
+            "representation_parity": representation_parity(batches_total, batches_parity_checked)
         }))?
     );
     if !errors.is_empty() {

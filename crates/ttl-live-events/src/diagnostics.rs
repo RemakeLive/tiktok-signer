@@ -169,6 +169,28 @@ impl std::fmt::Display for CoverageReport {
     }
 }
 
+/// Classify representation parity over a set of candidate batches.
+///
+/// `total_batches` is every candidate batch file considered and
+/// `parity_checked_batches` is how many completed the full
+/// representation-parity comparison. Callers maintain
+/// `parity_checked_batches <= total_batches`.
+///
+/// - `"passed"`: `total_batches > 0` and every batch was checked.
+/// - `"partial"`: at least one batch was checked, but not all of them.
+/// - `"not_evaluated"`: no batch was checked, including when there
+///   were no candidate batches at all. Absence of evidence is never
+///   reported as a pass.
+pub fn representation_parity(total_batches: usize, parity_checked_batches: usize) -> &'static str {
+    if total_batches > 0 && parity_checked_batches == total_batches {
+        "passed"
+    } else if parity_checked_batches > 0 && parity_checked_batches < total_batches {
+        "partial"
+    } else {
+        "not_evaluated"
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct MethodAudit {
     pub events: u64,

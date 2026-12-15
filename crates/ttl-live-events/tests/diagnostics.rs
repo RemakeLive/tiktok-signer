@@ -1,6 +1,6 @@
 use ttl_live_events::{
-    decode_batch, decode_batch_with_mode, decode_event_envelope, AuditReport, DecodeMode,
-    NormalizationStatus as Status,
+    decode_batch, decode_batch_with_mode, decode_event_envelope, representation_parity,
+    AuditReport, DecodeMode, NormalizationStatus as Status,
 };
 use ttl_sign_core::proto::Writer;
 
@@ -224,4 +224,14 @@ fn wire_emote_marker_is_visible_even_if_the_emote_has_no_usable_metadata() {
         panic!("expected emote chat");
     };
     assert!(chat.emotes.is_empty());
+}
+
+#[test]
+fn representation_parity_is_tri_state_over_total_and_checked_batches() {
+    // Arguments are (total_batches, parity_checked_batches).
+    assert_eq!(representation_parity(0, 0), "not_evaluated");
+    assert_eq!(representation_parity(3, 0), "not_evaluated");
+    assert_eq!(representation_parity(3, 1), "partial");
+    assert_eq!(representation_parity(3, 3), "passed");
+    assert_eq!(representation_parity(3, 2), "partial");
 }
