@@ -14,7 +14,7 @@ pub const MAX_STUDIO_ITEMS: usize = 64;
 /// Limit each feature's properties before exposing them to the renderer.
 pub const MAX_FEATURE_PROPERTIES: usize = 32;
 /// Limit each `GameRevenueTips` extra entry before exposing it to the
-/// renderer. The total entry count stays on the event next to the map.
+/// renderer. The unique-key count stays on the event next to the map.
 pub const MAX_EXTRA_ENTRIES: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -645,8 +645,14 @@ pub struct GameRevenueTipsEvent {
     pub show_duration_outapp: i64,
     pub button_text: String,
     pub title_text: String,
-    /// Total `extra` map entries on the wire, before the cap below.
+    /// Number of unique keys in the retained `extra` map before the cap
+    /// below. Duplicate wire keys collapse in the decoded HashMap (last
+    /// value wins), so this is a unique-key count, not the raw number of
+    /// map entries repeated on the wire.
     pub extra_count: usize,
+    /// Capped (at most [`MAX_EXTRA_ENTRIES`]) unique-key view of the wire
+    /// `extra` map. Duplicate wire keys appear once, with the last value
+    /// seen on the wire.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, String>,
     pub category_id: String,
@@ -659,6 +665,9 @@ pub(crate) fn game_revenue_tips(bytes: &[u8]) -> Result<LiveEvent, prost::Decode
     let m = pb::WebcastGameRevenueTipsMessage::decode(bytes)?;
     // Prost's HashMap iteration order differs across decodes. Sort by key
     // first so the cap keeps the same entries on every decode.
+    // Duplicate wire keys already collapsed in `m.extra` (HashMap,
+    // last value wins), so the count below is the unique-key count of
+    // the retained map, not the raw wire entry count.
     let mut extra_entries: Vec<_> = m.extra.into_iter().collect();
     extra_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let extra_count = extra_entries.len();

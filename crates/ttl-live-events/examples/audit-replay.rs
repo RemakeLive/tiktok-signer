@@ -1,6 +1,8 @@
 //! Replay private decompressed batches and verify representation parity without printing content.
 use std::{collections::BTreeMap, path::PathBuf};
-use ttl_live_events::{decode_batch, decode_batch_with_mode, AuditReport, DecodeMode};
+use ttl_live_events::{
+    decode_batch, decode_batch_with_mode, AuditReport, CoverageReport, DecodeMode,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(
@@ -107,10 +109,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    let coverage = CoverageReport::from_audit_report(&report);
+    // Percentages are derived from NormalizationStatus counts, never
+    // from method-name guesses. The summary goes to stderr so stdout
+    // stays a single parsable JSON document.
+    eprintln!("coverage: {coverage}");
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "upstream_commit": ttl_live_proto::UPSTREAM_COMMIT, "audit": report,
+            "coverage": {
+                "typed": coverage.typed, "typed_percent": coverage.typed_percent(),
+                "raw_wire": coverage.raw_wire, "raw_wire_percent": coverage.raw_wire_percent(),
+                "unsupported": coverage.unsupported,
+                "unsupported_percent": coverage.unsupported_percent(),
+                "unknown": coverage.unknown, "unknown_percent": coverage.unknown_percent(),
+                "total": coverage.total, "summary": coverage.to_string(),
+            },
             "batch_errors": errors, "representation_parity": "passed"
         }))?
     );

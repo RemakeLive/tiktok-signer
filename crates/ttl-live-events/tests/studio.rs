@@ -237,6 +237,30 @@ fn bounded_feature_maps_are_deterministic_across_decodes() {
     assert!(e.features[0].value_map.contains_key("000"));
 }
 
+/// Duplicate `extra` keys on the wire collapse in the decoded HashMap
+/// (last value wins): `extra_count` is the unique-key count of the
+/// retained map, not the raw wire entry count. Bytes are hand-built
+/// (field 10, repeated map entry `key=1` / `value=2`) because a Prost
+/// HashMap cannot encode duplicate keys.
+#[test]
+fn game_revenue_tips_duplicate_extra_keys_collapse_last_wins() {
+    let first = bytes(Writer::new().str_field(1, "k").str_field(2, "first"));
+    let second = bytes(Writer::new().str_field(1, "k").str_field(2, "second"));
+    let payload = bytes(
+        Writer::new()
+            .bytes_field(10, &first)
+            .bytes_field(10, &second),
+    );
+    let decoded = decode_event_envelope(GAME_REVENUE_TIPS, 9, false, &payload);
+    assert_eq!(decoded.normalization_status, Status::Normalized);
+    let LiveEvent::GameRevenueTips(event) = decoded.normalized().unwrap() else {
+        panic!("expected game revenue tips");
+    };
+    assert_eq!(event.extra_count, 1);
+    assert_eq!(event.extra.len(), 1);
+    assert_eq!(event.extra.get("k").map(String::as_str), Some("second"));
+}
+
 #[test]
 fn report_reconciles_semantic_wire_unsupported_and_failed_even_with_untracked_names() {
     let mut report = AuditReport::default();

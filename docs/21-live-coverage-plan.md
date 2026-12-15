@@ -1,6 +1,6 @@
 # 21 — LIVE coverage and creator integration plan
 
-Reviewed 2026-12-15 against signer `0545484`, the separate `tiktok-studio` research
+Verified 2026-12-15 against signer `4958ad6` (the `0545484` figures below are the historical baseline of the original subset), the separate `tiktok-studio` research
 checkout `d1c1193` (Studio 1.42.0, `docs/plan-signer.md` and `sdk-kit`), and
 midulive `fdef906`. This record separates implemented viewer support from proposed host features. Event replays are offline. The player check reads public assets. The other checkouts are reference material and are unnecessary to build this repo.
 
@@ -26,11 +26,20 @@ independent of both creator logout and profile token expiry.
 ## Measured coverage
 
 The [December replay](../LIVE-AUDIT.md#december-2026-replay) passed all four Rust
-decode modes across 364 batches from 100 rooms. All 1,356 observations now have
-typed events, up from 1,159 at `0545484`. The eight methods below account for all
-197 observations that previously had numeric wire fields only. Historical counts
-come from the [October aggregate](../fixtures/research/live-audit-2026-10-25.json).
-Only the retained subset was replayed. Its distribution favors infrequent methods.
+decode modes across 364 batches from 100 rooms. All 1,356 observations of that
+original retained subset now have typed events, up from 1,159 at `0545484`
+(85.47% typed there; the other 197, 14.53%, were structural wire only). The
+eight methods below account for all 197 observations that previously had
+numeric wire fields only. Historical counts come from the
+[October aggregate](../fixtures/research/live-audit-2026-10-25.json).
+Only the retained subsets were replayed. Their distribution favors infrequent
+methods. The wider retained corpus is larger: all 3,594 observations under
+`.local/live-*/` normalized (100% typed, 3,594/3,594; see the
+[wider replay](../LIVE-AUDIT.md#wider-replay-and-player-check-on-2026-12-15)).
+The 1,356 figure is that original subset inside the 3,594, not the current
+corpus total. Report percentages from `NormalizationStatus` counts via
+`CoverageReport` (see `crates/ttl-live-events/src/diagnostics.rs`), never
+from method-name guesses.
 
 | Method after Webcast | Retained | Historical | Fields and evidence |
 |---|---:|---:|---|
@@ -73,9 +82,20 @@ Only the retained subset was replayed. Its distribution favors infrequent method
 
 - The [local descriptors](../crates/ttl-live-proto/proto/local/webcast/model/message/)
   extend the unchanged upstream tree. Rust, Node and Java consume both roots.
-  There are 779 message types, 82 registered Webcast methods, 80 typed room
-  methods and a separate Digg alias for Like. PushFrame and ImEnterRoom remain
-  transport records.
+  There are 811 message types (`GENERATED_SCHEMA_MESSAGE_COUNT` over the v3
+  and local roots, including nested and synthetic map-entry types) and 92
+  registered Webcast wire names. Rust normalizes all 92 (the Digg alias routes
+  to Like). Of the 413 names in the Studio enum, 83 (20.10%) have a normalizer
+  and 330 have neither descriptor nor normalizer. PushFrame and ImEnterRoom
+  remain transport records.
+- `GameRevenueTips.extra_count` counts unique keys in the retained `extra`
+  map, not raw wire entries: duplicate wire keys collapse in the decoded
+  HashMap (last value wins), and the count is taken before the 32-entry cap.
+- The 10 newest methods (BindingGift, SubscriptionNotify,
+  AnchorGetSubQuota, SubCapsule/SubscriptionGuide, GameReqSetGuess,
+  GameRevenueTips, GuessQuestionAudit, AudienceReserveUserState, LiveShow,
+  PlayTogether) have descriptor and synthetic-test coverage only: 0
+  occurrences in the retained 3,594-observation corpus.
 - The eight methods above have retained evidence. The wider replay also
   found two GiftGallery events and one FansEvent with entrance guidance.
   Reduced tests preserve the observed shapes. AnchorToolModification, GameGuess PinCard, Toast and Widgets have synthetic

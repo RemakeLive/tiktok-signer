@@ -61,6 +61,114 @@ pub struct AuditReport {
     pub methods: BTreeMap<String, MethodAudit>,
 }
 
+/// Aggregate coverage derived purely from [`NormalizationStatus`]
+/// counts. This is the reporting channel for any consumer feeding
+/// batches through the decoder: percentages come from decoder
+/// statuses, never from method-name guesses.
+///
+/// - `typed`: [`NormalizationStatus::Normalized`]
+/// - `raw_wire`: [`NormalizationStatus::RawWire`]
+/// - `unsupported`: [`NormalizationStatus::UnsupportedMethod`]
+/// - `unknown`: every remaining status (malformed wire, decode
+///   errors, payload/field/depth limits and `NotRequested`)
+/// - `total`: sum of the four buckets above
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CoverageReport {
+    pub typed: u64,
+    pub raw_wire: u64,
+    pub unsupported: u64,
+    pub unknown: u64,
+    pub total: u64,
+}
+
+impl CoverageReport {
+    /// Build from a `NormalizationStatus -> count` map, for example
+    /// [`AuditReport::normalization`].
+    pub fn from_status_counts(counts: &BTreeMap<NormalizationStatus, u64>) -> Self {
+        let mut report = Self::default();
+        for (status, count) in counts {
+            report.total += count;
+            match status {
+                NormalizationStatus::Normalized => report.typed += count,
+                NormalizationStatus::RawWire => report.raw_wire += count,
+                NormalizationStatus::UnsupportedMethod => report.unsupported += count,
+                NormalizationStatus::MalformedWire
+                | NormalizationStatus::DecodeError
+                | NormalizationStatus::PayloadLimit
+                | NormalizationStatus::FieldLimit
+                | NormalizationStatus::BatchFieldLimit
+                | NormalizationStatus::DepthLimit
+                | NormalizationStatus::NotRequested => report.unknown += count,
+            }
+        }
+        report
+    }
+
+    /// Build from an [`AuditReport`] observed over decoded batches.
+    pub fn from_audit_report(report: &AuditReport) -> Self {
+        Self::from_status_counts(&report.normalization)
+    }
+
+    fn percent(part: u64, total: u64) -> Option<f64> {
+        if total == 0 {
+            None
+        } else {
+            Some(part as f64 * 100.0 / total as f64)
+        }
+    }
+
+    /// Percentage (0.0–100.0) of events that normalized to a typed
+    /// event. Returns `None` when `total == 0` (no events observed):
+    /// a percentage of nothing is undefined, not 0%.
+    pub fn typed_percent(&self) -> Option<f64> {
+        Self::percent(self.typed, self.total)
+    }
+
+    /// Percentage of structural raw-wire events. `None` when `total == 0`.
+    pub fn raw_wire_percent(&self) -> Option<f64> {
+        Self::percent(self.raw_wire, self.total)
+    }
+
+    /// Percentage of unsupported-method events. `None` when `total == 0`.
+    pub fn unsupported_percent(&self) -> Option<f64> {
+        Self::percent(self.unsupported, self.total)
+    }
+
+    /// Percentage of unknown/failure events. `None` when `total == 0`.
+    pub fn unknown_percent(&self) -> Option<f64> {
+        Self::percent(self.unknown, self.total)
+    }
+}
+
+impl std::fmt::Display for CoverageReport {
+    /// e.g. `typed 85.47% (1159/1356), raw 14.53% (197/1356), unsupported 0.00% (0/1356), unknown 0.00% (0/1356)`.
+    /// A bucket with `total == 0` prints `n/a` instead of a percentage.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn pct(value: Option<f64>) -> String {
+            match value {
+                Some(value) => format!("{value:.2}%"),
+                None => "n/a".to_owned(),
+            }
+        }
+        write!(
+            f,
+            "typed {} ({}/{}), raw {} ({}/{}), unsupported {} ({}/{}), unknown {} ({}/{})",
+            pct(self.typed_percent()),
+            self.typed,
+            self.total,
+            pct(self.raw_wire_percent()),
+            self.raw_wire,
+            self.total,
+            pct(self.unsupported_percent()),
+            self.unsupported,
+            self.total,
+            pct(self.unknown_percent()),
+            self.unknown,
+            self.total,
+        )
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct MethodAudit {
     pub events: u64,
@@ -306,5 +414,67 @@ impl DecodedEvent {
             absent_fields,
             presence_complete,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_percent_is_none_when_total_is_zero() {
+        let report = CoverageReport::default();
+        assert_eq!(report.total, 0);
+        assert_eq!(report.typed_percent(), None);
+        assert_eq!(report.raw_wire_percent(), None);
+        assert_eq!(report.unsupported_percent(), None);
+        assert_eq!(report.unknown_percent(), None);
+        assert_eq!(
+            report.to_string(),
+            "typed n/a (0/0), raw n/a (0/0), unsupported n/a (0/0), unknown n/a (0/0)"
+        );
+        let empty = CoverageReport::from_status_counts(&BTreeMap::new());
+        assert_eq!(empty, report);
+    }
+
+    #[test]
+    fn coverage_percent_partitions_mixed_statuses() {
+        let mut counts = BTreeMap::new();
+        counts.insert(NormalizationStatus::Normalized, 1159);
+        counts.insert(NormalizationStatus::RawWire, 197);
+        counts.insert(NormalizationStatus::UnsupportedMethod, 10);
+        counts.insert(NormalizationStatus::MalformedWire, 3);
+        counts.insert(NormalizationStatus::DecodeError, 2);
+        counts.insert(NormalizationStatus::PayloadLimit, 1);
+        let report = CoverageReport::from_status_counts(&counts);
+        assert_eq!(report.typed, 1159);
+        assert_eq!(report.raw_wire, 197);
+        assert_eq!(report.unsupported, 10);
+        assert_eq!(report.unknown, 6);
+        assert_eq!(report.total, 1372);
+        assert_eq!(
+            report.typed + report.raw_wire + report.unsupported + report.unknown,
+            report.total
+        );
+        let typed = report.typed_percent().unwrap();
+        assert!((typed - 1159.0 * 100.0 / 1372.0).abs() < 1e-9);
+        assert_eq!(
+            report.to_string(),
+            "typed 84.48% (1159/1372), raw 14.36% (197/1372), unsupported 0.73% (10/1372), unknown 0.44% (6/1372)"
+        );
+    }
+
+    #[test]
+    fn coverage_report_from_audit_report_uses_normalization_counts() {
+        let mut audit = AuditReport::default();
+        audit
+            .normalization
+            .insert(NormalizationStatus::Normalized, 4);
+        audit.normalization.insert(NormalizationStatus::RawWire, 1);
+        let report = CoverageReport::from_audit_report(&audit);
+        assert_eq!(report.typed_percent(), Some(80.0));
+        assert_eq!(report.raw_wire_percent(), Some(20.0));
+        assert_eq!(report.unsupported_percent(), Some(0.0));
+        assert_eq!(report.unknown_percent(), Some(0.0));
     }
 }

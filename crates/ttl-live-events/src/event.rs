@@ -3944,6 +3944,8 @@ pub enum LiveEvent {
     AnchorGetSubQuota(AnchorGetSubQuotaEvent),
     SubCapsule(SubCapsuleEvent),
     GameReqSetGuess(GameReqSetGuessEvent),
+    /// `extra_count` counts unique `extra` keys (duplicate wire keys
+    /// collapse last-wins); see `GameRevenueTipsEvent`.
     GameRevenueTips(GameRevenueTipsEvent),
     GuessQuestionAudit(GuessQuestionAuditEvent),
     AudienceReserveUserState(AudienceReserveUserStateEvent),

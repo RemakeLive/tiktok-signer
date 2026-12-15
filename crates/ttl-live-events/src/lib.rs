@@ -29,7 +29,8 @@ pub mod control;
 mod diagnostics;
 pub mod dynamic;
 pub use diagnostics::{
-    AuditReport, EventDiagnostics, MethodAudit, NormalizationStatus, UnknownEnum, UnknownField,
+    AuditReport, CoverageReport, EventDiagnostics, MethodAudit, NormalizationStatus, UnknownEnum,
+    UnknownField,
 };
 mod event;
 mod inline;

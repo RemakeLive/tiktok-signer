@@ -69,7 +69,11 @@ list before filtering artwork. See [inline rendering](../../docs/20-live-emotes.
 
 The compact listeners are `chat`, `emoteChat`, `gift`, `like`, `member`, `social` and
 `roomUser`. Every observation also fires `event`. Other messages arrive on `unknown`
-with intact bytes. Use the typed decoder for all 80 room schemas and the Digg alias.
+with intact bytes. Use the typed decoder for the 92 registered Webcast wire
+names; the Digg alias routes to Like. Of the 413 names in the Studio enum, 83
+(20.10%) have a Rust normalizer and 330 have neither descriptor nor
+normalizer. The 10 newest methods have descriptor and synthetic-test coverage
+only (0 occurrences in the retained 3,594-observation corpus).
 
 ```ts
 import { decodeWebcastEvent } from 'ttl-live';
