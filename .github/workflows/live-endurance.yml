@@ -1,0 +1,39 @@
+name: LIVE monthly endurance
+
+on:
+  schedule:
+    - cron: '43 8 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-endurance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-loopback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build release tests
+        run: |
+          cargo test --release --locked -p ttl-live-core --test stress --no-run
+          cargo test --release --locked -p ttl-live-native --lib --no-run
+      - name: Stress 256 local sockets with both delivery modes
+        env:
+          STRESS_CONNECTIONS: '256'
+          STRESS_BATCHES: '100'
+          STRESS_GZIP: '1'
+        run: |
+          ulimit -n 4096
+          cargo test --release --locked --offline -p ttl-live-core --test stress -- --ignored --nocapture
+          STRESS_BUFFERED=1 cargo test --release --locked --offline -p ttl-live-core --test stress -- --ignored --nocapture
+      - name: Exercise native callback lifecycle for 30 minutes
+        env:
+          TTL_SOAK_SECONDS: '1800'
+        run: cargo test --release --locked --offline -p ttl-live-native --lib offline_callback_lifecycle_soak -- --ignored --nocapture

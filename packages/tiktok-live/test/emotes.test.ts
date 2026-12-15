@@ -320,3 +320,13 @@ test('optional emote metadata survives normalization and validation', () => {
   });
   assert.equal(validateJson(value, LiveEmoteSchema, 'emote'), value);
 });
+
+test('Studio uses Unicode code points with one slot per earlier emote', async () => {
+  const { spliceInlineEmotes } = await import('../dist/index.js');
+  const fixturesByIndex = JSON.parse(fs.readFileSync(new URL('studio-emote-offsets.json', fixtures), 'utf8'));
+  for (const row of fixturesByIndex.cases) {
+    const emotes = row.indices.map((index: number | null, id: number) => ({ id: String(id), index: index ?? undefined }));
+    const parts = spliceInlineEmotes(row.text, emotes);
+    assert.equal(parts.map(p => p.type === 'text' ? p.text : `[${p.emote.id}]`).join(''), row.expected);
+  }
+});

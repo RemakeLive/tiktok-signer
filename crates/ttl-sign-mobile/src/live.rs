@@ -149,7 +149,11 @@ impl ttl_live_core::LiveSink for Sink {
                 } else {
                     "error"
                 },
-                "LIVE operation failed",
+                if error == ttl_live_core::Error::HandshakeClosed {
+                    "LIVE closed before the first event"
+                } else {
+                    "LIVE operation failed"
+                },
             );
     }
     fn on_batch(&self, batch: ttl_live_events::EventBatch) {

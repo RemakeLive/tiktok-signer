@@ -1,0 +1,10 @@
+{
+  "provenance": "Studio 1.42.0 creator-ui and comment detail. First case preserves only capture lengths and offset, remaining cases are synthetic. Brackets in the expected output are test markers.",
+  "cases": [
+    { "text": "a😀😀😀😀😀😀😀é0123456789012345678901234567890", "indices": [40], "expected": "a😀😀😀😀😀😀😀é0123456789012345678901234567890[0]" },
+    { "text": "a😀éZ", "indices": [3, 2, 5], "expected": "a😀[1][0]é[2]Z" },
+    { "text": "é!", "indices": [2], "expected": "é[0]!" },
+    { "text": "", "indices": [0, 1], "expected": "[0][1]" },
+    { "text": "AB", "indices": [-2, 2, 2, 999, null], "expected": "[0]A[1][2]B[3]" }
+  ]
+}

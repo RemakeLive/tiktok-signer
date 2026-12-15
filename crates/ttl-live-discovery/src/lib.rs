@@ -1,7 +1,5 @@
-//! Browser-free discovery for the TikTok LIVE endpoints that need no signature.
-//!
-//! Phase 4 of `docs/11-webview-removal.md`. Discovery is one of the three dependencies the WebView
-//! carried, and it turns out to need no signing at all:
+//! Browser-free LIVE discovery. The table describes what this client sends.
+//! Access requirements can vary by route and session.
 //!
 //! | Operation | Requirement | Implemented |
 //! |---|---|---|
@@ -10,16 +8,8 @@
 //! | `/webcast/gift/list/` | none | [`DiscoveryClient::gift_list`] |
 //! | who is live now | none | [`DiscoveryClient::live_channels`] |
 //!
-//! The last three were signed until 2026-08-18, when a one-character tamper test showed that none
-//! of them verifies a signature: a correct signature, one with a single character changed, and no
-//! signature at all return the same data. Run `scripts/headless/verify-probe.mjs` to reproduce it.
-//! Dropping the signature removed a signer subprocess from every read, and removed a false success
-//! signal — "room/info accepts our signature" was the evidence the transport diagnosis rested on,
-//! and it never meant anything.
-//!
-//! The one request that *is* verified — the direct message socket — is signed by
-//! [`UrlSigner`], which `ttl-sign-embedded` implements by running the real bundle in an embedded
-//! engine. This crate never signs and never spawns a process to do it.
+//! A successful unsigned read establishes availability for that request only.
+//! Direct socket signing is separate and uses the shared [`UrlSigner`] trait.
 //!
 //! "Who is live now" was previously believed to need a rendering engine, because the `/live` page
 //! ships no channel data in its HTML. It does not: `/api/search/live/full/` returns the same
@@ -167,11 +157,7 @@ pub enum DiscoveryError {
 #[derive(Debug, Clone)]
 pub struct DiscoveryClient {
     http: reqwest::Client,
-    /// Cookie header sent with signed requests.
-    ///
-    /// Signing and requesting must present the same identity: the signer sees these cookies, so
-    /// the request has to carry them too, or the service is asked to validate a signature made
-    /// under a different identity.
+    /// Viewer cookies for room info, gifts and search.
     session: String,
 }
 
@@ -217,9 +203,7 @@ impl DiscoveryClient {
         })
     }
 
-    /// Attach the session presented with signed requests.
-    ///
-    /// The same jar must be given to the signer, so that what is signed and what is sent agree.
+    /// Attach a viewer session for room info, gifts and search.
     pub fn with_session(mut self, cookie_header: impl Into<String>) -> Self {
         self.session = cookie_header.into();
         self
@@ -512,7 +496,7 @@ mod tests {
         assert!(DiscoveryClient::with_timeout(&preset(), Duration::from_millis(250)).is_ok());
     }
 
-    // --- signed discovery -----------------------------------------------------------------
+    // --- webcast discovery -----------------------------------------------------------------
 
     fn gift_body() -> &'static str {
         r#"{"data":{"gifts":[
@@ -569,6 +553,64 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn viewer_read_failures_remain_distinct_on_each_route() {
+        use std::io::{BufRead, BufReader, Write};
+        let client = DiscoveryClient {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            session: String::new(),
+        };
+        for route in [
+            "webcast/room/info",
+            "webcast/gift/list",
+            "api/search/live/full",
+        ] {
+            for (status, body) in [
+                (403, ""),
+                (200, ""),
+                (200, r#"{"status_code":10041,"data":{"message":"refused"}}"#),
+            ] {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/{route}/", listener.local_addr().unwrap());
+                let server = std::thread::spawn(move || {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let mut lines = BufReader::new(&socket).lines();
+                    assert_eq!(
+                        lines.next().unwrap().unwrap(),
+                        format!("GET /{route}/ HTTP/1.1")
+                    );
+                    for line in lines {
+                        if line.unwrap().is_empty() {
+                            break;
+                        }
+                    }
+                    write!(
+                        socket,
+                        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ).unwrap();
+                });
+                let result = client.read(&url).await.and_then(|text| match route {
+                    "webcast/room/info" => interpret_room_info("1", &text).map(drop),
+                    "webcast/gift/list" => interpret_gift_list("1", &text).map(drop),
+                    _ => interpret_live_search(&text).map(drop),
+                });
+                server.join().unwrap();
+                match (status, body) {
+                    (403, _) => assert!(matches!(
+                        result,
+                        Err(DiscoveryError::Status { status: 403 })
+                    )),
+                    (_, "") => assert!(matches!(result, Err(DiscoveryError::EmptyResponse))),
+                    _ => assert!(
+                        matches!(result, Err(DiscoveryError::Refused(_))),
+                        "{result:?}"
+                    ),
+                }
+            }
+        }
+    }
+
     struct StubSigner;
 
     impl UrlSigner for StubSigner {
@@ -597,7 +639,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_signer_is_invoked_for_signed_routes() {
+    async fn url_signer_stub_preserves_the_input_query() {
         let signed = StubSigner
             .sign("https://example.invalid/webcast/gift/list/?room_id=1")
             .await;
@@ -608,11 +650,7 @@ mod tests {
     }
 }
 
-// --- Signed discovery ---------------------------------------------------------------------
-//
-// `room/info` and `gift/list` need a webmssdk signature. This crate does not sign: it takes a
-// [`UrlSigner`], so the same code works against the WebView, the headless signer, or a future
-// native one, and the choice stays with the caller.
+// Shared signer interface for transport clients.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -924,15 +962,8 @@ impl DiscoveryClient {
         interpret_gift_list(room_id, &body)
     }
 
-    /// Read a webcast endpoint that does not verify a signature.
-    ///
-    /// These three were signed until it was measured that they do not check: `room/info`,
-    /// `gift/list` and the live search each return identical data whether the request carries a
-    /// correct signature, one with a single character changed, or none at all
-    /// (`scripts/headless/verify-probe.mjs`, 2026-08-18). Signing them cost a subprocess per call
-    /// and, worse, produced a success that was mistaken for evidence that the signer works —
-    /// which is how the transport diagnosis went wrong. Only `/webcast/im/fetch/` evaluates a
-    /// signature, and that path lives in `ttl-sign-headless`.
+    /// Unsigned viewer read. Historical results vary by route and session.
+    /// Preserve refusals and empty responses for callers to distinguish.
     async fn read(&self, url: &str) -> Result<String, DiscoveryError> {
         let mut request = self
             .http
@@ -954,9 +985,7 @@ impl DiscoveryClient {
         }
         let body = read_bounded(response, 16 * 1024 * 1024).await?;
         if body.is_empty() {
-            // A signed request that is accepted but answered with nothing means the identity was
-            // insufficient, not that the room is empty. Reported distinctly so a caller does not
-            // read it as "no gifts".
+            // An empty body cannot establish an empty room or gift list.
             return Err(DiscoveryError::EmptyResponse);
         }
         Ok(body)

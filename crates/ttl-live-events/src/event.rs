@@ -199,9 +199,8 @@ pub struct LiveEmote {
 
     /// The raw `EmoteWithIndex.index`.
     ///
-    /// Preserved without conversion: its unit (UTF-8 bytes, code points, UTF-16
-    /// units, ...) is **not** confirmed against real traffic, so text is never
-    /// sliced with it and the original comment is never rewritten.
+    /// Studio counts Unicode scalar values and one position per prior
+    /// emote. Use [`crate::splice_inline_emotes`] for that presentation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<i32>,
 

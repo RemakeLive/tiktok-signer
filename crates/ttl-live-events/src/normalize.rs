@@ -205,8 +205,7 @@ fn normalize_emote(emote: Option<EmoteModel>, index: Option<i32>) -> Option<Live
         return None;
     }
     // One image block feeds the URL plus the additive dimension/uri/
-    // animation fields. The index is preserved verbatim: no splice is
-    // attempted with it (its unit is unconfirmed).
+    // animation fields. Preserve the original index for optional rendering.
     let image = emote.image.take();
     let image_url = image.as_ref().and_then(emote_image_url_from);
     if emote.emote_id.is_empty() && image_url.is_none() {

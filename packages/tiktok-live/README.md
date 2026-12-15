@@ -62,6 +62,11 @@ Only pass trusted code to the `bundleSource` injection option.
 
 ## Events
 
+For Studio-style inline comments, `spliceInlineEmotes(comment, emotes)`
+returns ordered text and emote parts while preserving the original comment.
+Positions count Unicode code points and preceding emotes. Pass the complete
+list before filtering artwork. See [inline rendering](../../docs/20-live-emotes.md#optional-inline-rendering).
+
 The compact listeners are `chat`, `emoteChat`, `gift`, `like`, `member`, `social` and
 `roomUser`. Every observation also fires `event`. Other messages arrive on `unknown`
 with intact bytes. Use the typed decoder for all 80 room schemas and the Digg alias.

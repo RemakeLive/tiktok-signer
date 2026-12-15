@@ -1,9 +1,5 @@
-// Everything about a room that needs no signature.
-//
-// Which is nearly everything: `unique_id` → `room_id`, room metadata, the gift table, and the list
-// of who is broadcasting now. All four were signed here until a one-character tamper test showed
-// none of them verifies a signature — a correct signature, a corrupted one, and none at all return
-// the same data. Only the socket checks. `scripts/headless/verify-probe.mjs` reproduces it.
+// Discovery makes unsigned viewer reads. Results depend on the route and
+// session. A successful read does not validate the transport signer.
 //
 // The Rust statement of these URLs and shapes is `crates/ttl-sign-core/src/room.rs`; this is the
 // same set, and `test/discovery.test.ts` pins the parsing against recorded shapes.

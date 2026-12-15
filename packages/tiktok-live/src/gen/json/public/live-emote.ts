@@ -40,7 +40,7 @@ export const LiveEmoteSchema = {
     },
     "index": {
       "type": "integer",
-      "description": "Raw EmoteWithIndex.index. Its unit is not confirmed, so it is preserved unmodified and never used to slice text."
+      "description": "Raw EmoteWithIndex.index. Studio counts Unicode code points and one position per preceding emote. The original comment stays unchanged."
     },
     "emoteType": {
       "type": "integer",

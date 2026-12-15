@@ -60,6 +60,10 @@ The Rust and Node direct clients default to `frontierSign`, matching the
 [October player fixture](fixtures/research/player-transport-v1.json).
 The compatibility profile uses `registerWsSigner` and `X-Gnarly`. Both worked in
 the [October audit](LIVE-AUDIT.md) and the direct API validates either form.
+Two public player reads on 2026-12-15 found the compatibility profile. The
+[weekly canary](.github/workflows/live-canary.yml) reports the difference
+until the baseline is reviewed. This observation alone says nothing about
+which connections the server will accept.
 
 The client builds the URI directly. `cargo run -p ttl-live-discovery --example live-check`
 decodes chat, and `tiktok-live-connector` runs against the local sign server. The player
@@ -68,7 +72,7 @@ of messages, which is why it can answer 200 with zero bytes to a request with no
 
 Three long-standing claims were withdrawn on the way there, all in
 [docs/12](docs/12-transport-reverse-engineering.md): `room/info` and `gift/list` were believed to
-prove the signer works (they verify nothing); the transport request was believed to need a signature
+prove the signer works (an unsigned read could also succeed); the transport request was believed to need a signature
 (the page's allowlist excludes that path); and the signature was believed to be wrong in its value
 (`room/enter` verifies one and accepts ours).
 
@@ -232,7 +236,7 @@ Every row measured with no browser, no display, and no captured artefact.
 |---|---|
 | Discover live channels | `/api/search/live/full/` as JSON. Unsigned. |
 | `unique_id` → `room_id` | Unsigned. |
-| Room info and gift table | Unsigned — neither endpoint verifies a signature (`verify-probe.mjs`). |
+| Room info and gift table | The August checks obtained data on unsigned reads. |
 | Build the socket URL | From first principles: the player's own query, signed with `frontierSign`. |
 | Open the socket | Empty jar: refused with 1006. Fresh `/live` guest jar: 101, `im_enter_room`, and public events without `sessionid`. |
 | Receive and decode frames | 203 frames and 555 events in a 150-second soak. |
@@ -245,9 +249,8 @@ below.
 ### Room state
 
 The socket reports *changes*; it never reports the room as it already is. Two endpoints on
-`webcast.tiktok.com` fill that gap, and both are **unsigned** — a one-character tamper and a
-signature-free request return byte-identical data, which `scripts/headless/verify-probe.mjs`
-measures:
+`webcast.tiktok.com` fill that gap. Discovery requests both without signing
+and reports refusal and empty bodies separately.
 
 ```rust
 let info = client.room_info(&room_id).await?;   // title, owner, viewers, likes, cover
@@ -352,7 +355,7 @@ Node exposes the full room catalog through `decodeWebcastEvent(method, payload)`
 
 ### Schema coverage
 
-The upstream v3 tree plus the local extensions provide **775 message types**,
+The upstream v3 tree plus the local extensions provide **779 message types**,
 including **82 registered Webcast methods**. Rust normalizes 80 room methods
 plus the Digg alias. All 1,356 observations in the [retained replay](LIVE-AUDIT.md#december-2026-replay)
 now have typed events. The dynamic listener also exposes
@@ -418,8 +421,8 @@ is what makes the shape safe to hand to a client that was written for Euler Stre
 
 ### Discovery and the Node socket support anonymous guest identity
 
-Discovery needs no account: live search, `unique_id` → `room_id`, `room/info` and `gift/list` all
-answer with no cookies at all, and none of them verifies a signature.
+Public discovery has worked without a session for live search, room lookup,
+`room/info` and `gift/list`. Availability varies by route and session.
 
 **The message socket needs a TikTok-issued client identity, but not necessarily an account.** A
 jar-less handshake to `/webcast/im/ws_proxy/ws_reuse_supplement/` is refused before the socket opens
@@ -428,8 +431,10 @@ same direct socket then opens and delivers public events without `sessionid`. Th
 this bootstrap automatically and keeps the jar in memory.
 
 A nonempty `sessionid` or `sessionid_ss` marks an exported account session.
-The marker cannot prove that the account is still authorized. Treat rate limits
-and verification challenges as terminal for the current attempt.
+The Rust broker performs a [startup account check](docs/15-direct-live-api.md)
+for these jars. Guest startup skips Passport entirely. Direct tickets expose
+connection cookies to their recipients. Use a dedicated viewer session only
+with trusted callers.
 
 ### Providing a session
 
@@ -439,7 +444,7 @@ write them as a cookie header:
 
 ```sh
 install -m 600 /dev/null "$XDG_CONFIG_HOME/ttl-signer/session"
-printf 'sessionid=...; sessionid_ss=...; sid_tt=...; ttwid=...' \
+printf 'sessionid=...; passport_csrf_token=...; ttwid=...' \
   > "$XDG_CONFIG_HOME/ttl-signer/session"
 ```
 

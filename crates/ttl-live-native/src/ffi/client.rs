@@ -303,6 +303,7 @@ impl Shared {
             Error::SocketStatus(_) => (ResultCode::Socket, "LIVE handshake failed"),
             Error::Signer => (ResultCode::Signer, "signing failed"),
             Error::Socket => (ResultCode::Socket, "LIVE socket failed"),
+            Error::HandshakeClosed => (ResultCode::Socket, "LIVE closed before the first event"),
             Error::Timeout => (ResultCode::Timeout, "LIVE socket timed out"),
             Error::Decode => (ResultCode::Decode, "invalid LIVE batch"),
             Error::Backpressure => (ResultCode::Protocol, "LIVE callback queue saturated"),

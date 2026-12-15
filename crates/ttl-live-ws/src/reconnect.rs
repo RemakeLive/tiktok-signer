@@ -120,6 +120,7 @@ pub struct ReconnectingConnection {
     policy: ReconnectPolicy,
     connection: Option<LiveConnection>,
     reconnects: u64,
+    consecutive_attempts: u32,
     jitter: Option<(f64, Box<dyn Fn() -> f64 + Send + Sync>)>,
 }
 
@@ -140,6 +141,7 @@ impl ReconnectingConnection {
             policy,
             connection: Some(connection),
             reconnects: 0,
+            consecutive_attempts: 0,
             jitter: None,
         })
     }
@@ -167,7 +169,12 @@ impl ReconnectingConnection {
         loop {
             let connection = self.connection.as_mut()?;
             match connection.next_message().await {
-                Some(Ok(message)) => return Some(Ok(message)),
+                Some(Ok(message)) => {
+                    if !connection.awaiting_first_event {
+                        self.consecutive_attempts = 0;
+                    }
+                    return Some(Ok(message));
+                }
                 // A clean end and a closed socket are the same thing here: the socket is gone and
                 // the only question is whether to build another.
                 None => {
@@ -197,16 +204,21 @@ impl ReconnectingConnection {
     /// Re-sign and reopen, backing off between attempts.
     async fn reconnect(&mut self, cause: WsError) -> Result<(), StreamError> {
         self.connection = None;
-        if self.policy.max_attempts == 0 {
+        if matches!(cause, WsError::PolicyClosed) {
+            return Err(StreamError::Connect(cause));
+        }
+        if self.consecutive_attempts >= self.policy.max_attempts {
             return Err(StreamError::Exhausted {
-                attempts: 0,
+                attempts: self.consecutive_attempts,
                 last: cause,
             });
         }
 
         warn!(room_id = %self.room_id, %cause, "connection lost; reconnecting");
         let mut last = cause;
-        for attempt in 1..=self.policy.max_attempts {
+        while self.consecutive_attempts < self.policy.max_attempts {
+            self.consecutive_attempts += 1;
+            let attempt = self.consecutive_attempts;
             let delay = self.jitter.as_ref().map_or_else(
                 || self.policy.backoff(attempt),
                 |(fraction, sample)| {
@@ -420,6 +432,7 @@ mod tests {
             policy,
             connection: None,
             reconnects: 0,
+            consecutive_attempts: 0,
             jitter: None,
         };
         let error = stream

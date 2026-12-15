@@ -27,6 +27,8 @@ export {
   decodeUser,
   label,
   normalizeEmote,
+  spliceInlineEmotes,
+  type ChatPart,
   normalizeInlineEmotes,
   normalizeStandaloneEmotes,
   safeCount,

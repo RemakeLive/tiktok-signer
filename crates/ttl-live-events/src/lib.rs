@@ -32,6 +32,8 @@ pub use diagnostics::{
     AuditReport, EventDiagnostics, MethodAudit, NormalizationStatus, UnknownEnum, UnknownField,
 };
 mod event;
+mod inline;
+pub use inline::{splice_inline_emotes, ChatPart};
 mod normalize;
 pub mod social;
 mod studio;

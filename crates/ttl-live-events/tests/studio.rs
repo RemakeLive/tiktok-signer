@@ -139,7 +139,7 @@ fn retained_room_shapes_have_typed_fields() {
 }
 
 #[test]
-fn synthetic_only_extension_shapes() {
+fn synthetic_extension_shapes() {
     check(
         GIFT_GALLERY,
         bytes(
@@ -280,4 +280,62 @@ fn every_historical_method_still_has_a_typed_dispatch_path() {
         total += count.as_u64().unwrap();
     }
     assert_eq!(total, 12_829);
+}
+
+/// October traffic. Rebuild only the observed field paths with synthetic
+/// values. Do not retain user data, asset identifiers or internal links.
+#[test]
+fn reduced_gallery_and_fans_guidance_match_recorded_shapes() {
+    let gift = bytes(
+        Writer::new()
+            .u64_field(1, 42)
+            .bytes_field(3, &[])
+            .str_field(4, "icon"),
+    );
+    let gallery = bytes(
+        Writer::new()
+            .bytes_field(2, &gift)
+            .bytes_field(3, &[])
+            .bytes_field(4, &[])
+            .u64_field(5, 1)
+            .bytes_field(51, &[])
+            .str_field(52, "test")
+            .bytes_field(53, &[]),
+    );
+    check(
+        GIFT_GALLERY,
+        gallery,
+        json!({"type":"gift_gallery","msg_type":"1","lighted_up_gift_id":"42","all_sponsored":false}),
+    );
+    let mut container = Writer::new();
+    container.str_field(1, "guide");
+    for key in ["a", "b", "c"] {
+        container.bytes_field(
+            101,
+            &bytes(Writer::new().str_field(1, key).str_field(2, "test")),
+        );
+    }
+    let guidance = bytes(
+        Writer::new()
+            .bytes_field(1, &bytes(Writer::new().str_field(2, "example")))
+            .bytes_field(
+                2,
+                &bytes(Writer::new().str_field(1, "https://example.test/icon")),
+            )
+            .u64_field(5, 2)
+            .bytes_field(103, &container.finish()),
+    );
+    let fans = bytes(
+        Writer::new()
+            .u64_field(11, 7)
+            .bytes_field(21, &bytes(Writer::new().bytes_field(6, &guidance))),
+    );
+    check(
+        FANS_EVENT,
+        fans,
+        json!({"type":"fans","event_type":"7","entrance_guidance":{
+            "guidance_type":"2","text":"example","icon_url":"https://example.test/icon",
+            "container_text":null,"has_link":false,"extra_count":"3"
+        }}),
+    );
 }

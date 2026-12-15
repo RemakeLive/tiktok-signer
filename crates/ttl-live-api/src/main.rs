@@ -1,3 +1,5 @@
+mod account;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -63,7 +65,10 @@ async fn main() -> Result<()> {
     let metrics = Arc::new(ttl_live_api::metrics::Metrics::default());
     let configured_session = load_session().context("could not load TikTok session")?;
     let session = match configured_session.clone() {
-        Some(session) => session,
+        Some(session) => {
+            account::validate(&session, config.request_timeout).await?;
+            session
+        }
         None => {
             let identity = bootstrap_guest_identity(
                 &preset.user_agent(),

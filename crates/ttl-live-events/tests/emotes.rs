@@ -476,3 +476,44 @@ fn sanitized_real_inline_emote_matches_the_node_oracle_and_wire_presence() {
     assert_eq!(chat.user.id, 1);
     assert_eq!(chat.user.nickname, "fixture");
 }
+
+#[test]
+fn studio_inline_positions_use_code_points_and_preceding_emotes() {
+    use ttl_live_events::{splice_inline_emotes, ChatPart};
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/events/studio-emote-offsets.json"
+    ))
+    .unwrap();
+    for (n, case) in fixture["cases"].as_array().unwrap().iter().enumerate() {
+        let text = case["text"].as_str().unwrap();
+        if n == 0 {
+            assert_eq!(
+                (
+                    text.len(),
+                    text.encode_utf16().count(),
+                    text.chars().count()
+                ),
+                (62, 47, 40)
+            );
+        }
+        let emotes: Vec<_> = case["indices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, v)| LiveEmote {
+                id: i.to_string(),
+                index: v.as_i64().map(|i| i as i32),
+                ..Default::default()
+            })
+            .collect();
+        let actual: String = splice_inline_emotes(text, &emotes)
+            .into_iter()
+            .map(|part| match part {
+                ChatPart::Text(t) => t.to_string(),
+                ChatPart::Emote(e) => format!("[{}]", e.id),
+            })
+            .collect();
+        assert_eq!(actual, case["expected"]);
+    }
+}

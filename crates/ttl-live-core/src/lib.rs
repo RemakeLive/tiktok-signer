@@ -64,6 +64,7 @@ pub enum State {
 pub enum Error {
     Signer,
     Socket,
+    HandshakeClosed,
     Timeout,
     Decode,
     Backpressure,
@@ -158,7 +159,7 @@ async fn try_refresh(
 }
 
 /// Run one stream. The caller owns its thread/runtime. `max_retries` excludes
-/// the initial connection; a connected socket resets the failure budget.
+/// the initial connection; the first decoded event resets the failure budget.
 pub async fn run(
     signer: &impl SocketSigner,
     cookies: &CookieJar,
@@ -243,12 +244,12 @@ pub async fn run(
             _ = cancelled(&mut stop) => break,
             result = tokio::time::timeout(Duration::from_secs(15), LiveConnection::open_uri(&signed,&current_cookies,&user_agent,"",&config)) => result
         };
+        let mut renew_expired_guest = false;
         match opened {
             Ok(Ok(mut connection)) => {
-                failures = 0;
-                // A successful open starts a new identity generation: the
-                // next expiry may refresh once more.
-                refreshed_this_generation = false;
+                // A 101 followed by immediate close must consume the retry
+                // budget. Only actual event delivery proves the stream recovered.
+                let mut delivered = false;
                 sink.on_state(State::Connected, "LIVE stream open");
                 loop {
                     let message = tokio::select! {
@@ -268,12 +269,48 @@ pub async fn run(
                             let decoded = ttl_live_events::decode_batch(&message.payload);
                             sink.on_decode_duration(started.elapsed());
                             match decoded {
-                                Ok(batch) => sink.on_batch(batch),
+                                Ok(batch) => {
+                                    if !delivered
+                                        && batch
+                                            .events
+                                            .iter()
+                                            .any(|event| !event.method().is_empty())
+                                    {
+                                        delivered = true;
+                                        failures = 0;
+                                        refreshed_this_generation = false;
+                                    }
+                                    sink.on_batch(batch);
+                                }
                                 Err(_) => sink.on_error(Error::Decode, false),
                             }
                         }
+                        Some(Err(ttl_live_ws::WsError::PolicyClosed)) => {
+                            sink.on_error(Error::Protocol, false);
+                            sink.on_state(State::Error, "server policy refusal");
+                            sink.on_state(State::Disconnected, "stream stopped");
+                            return;
+                        }
+                        Some(Err(
+                            ttl_live_ws::WsError::HandshakeClosed | ttl_live_ws::WsError::Closed(_),
+                        ))
+                        | None
+                            if !delivered =>
+                        {
+                            // Expiry during entry follows the single renewal gate
+                            // above. Closure alone does not invalidate an identity.
+                            renew_expired_guest = current_cookies.ttwid_expired()
+                                && !refreshed_this_generation
+                                && signer.is_guest()
+                                && !current_cookies.is_authenticated();
+                            sink.on_error(
+                                Error::HandshakeClosed,
+                                renew_expired_guest || failures < max_retries,
+                            );
+                            break;
+                        }
                         Some(Err(_)) => {
-                            sink.on_error(Error::Socket, max_retries > 0);
+                            sink.on_error(Error::Socket, failures < max_retries);
                             break;
                         }
                         None => break,
@@ -303,8 +340,15 @@ pub async fn run(
             Ok(Err(ttl_live_ws::WsError::HttpStatus(status))) => {
                 sink.on_error(Error::SocketStatus(status), failures < max_retries)
             }
+            Ok(Err(ttl_live_ws::WsError::HandshakeClosed)) => {
+                sink.on_error(Error::HandshakeClosed, failures < max_retries)
+            }
             Ok(Err(_)) => sink.on_error(Error::Socket, failures < max_retries),
             Err(_) => sink.on_error(Error::Timeout, failures < max_retries),
+        }
+        if renew_expired_guest {
+            reconnecting = true;
+            continue;
         }
         if failures >= max_retries {
             sink.on_state(State::Error, "reconnect budget exhausted");
@@ -470,6 +514,87 @@ mod tests {
             self.errors.lock().unwrap().push(error);
         }
         fn on_batch(&self, _: ttl_live_events::EventBatch) {}
+    }
+
+    #[tokio::test]
+    async fn guest_expiring_during_entry_can_renew_once_without_network_retries() {
+        use futures_util::StreamExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let signer = counting_signer(
+            true,
+            false,
+            &format!("ws://{}/?room_id=1", listener.local_addr().unwrap()),
+        );
+        let mut cookies = CookieJar::parse("ttwid=test");
+        let expiry = std::time::SystemTime::now() + Duration::from_millis(500);
+        cookies.set_ttwid_expiry(expiry);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                assert!(ws.next().await.unwrap().unwrap().is_binary());
+                if let Ok(left) = expiry.duration_since(std::time::SystemTime::now()) {
+                    tokio::time::sleep(left).await;
+                }
+                ws.close(None).await.unwrap();
+            }
+        });
+        let sink = RecordingSink::default();
+        let (_stop, rx) = watch::channel(false);
+        timeout(Duration::from_secs(8), async {
+            run(&signer, &cookies, &preset(), "1", 0, &sink, rx).await;
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(signer.refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(signer.sign_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *sink.errors.lock().unwrap(),
+            vec![Error::HandshakeClosed; 2]
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_post_enter_closes_cannot_reset_the_retry_budget() {
+        use futures_util::StreamExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let signer = counting_signer(
+            true,
+            true,
+            &format!("ws://{}/?room_id=1", listener.local_addr().unwrap()),
+        );
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                assert!(ws.next().await.unwrap().unwrap().is_binary());
+                ws.close(None).await.unwrap();
+            }
+        });
+        let sink = RecordingSink::default();
+        let (_stop, rx) = watch::channel(false);
+        timeout(
+            Duration::from_secs(8),
+            run(
+                &signer,
+                &CookieJar::parse("ttwid=test"),
+                &preset(),
+                "1",
+                1,
+                &sink,
+                rx,
+            ),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(signer.refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(signer.sign_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            *sink.errors.lock().unwrap(),
+            vec![Error::HandshakeClosed; 2]
+        );
     }
 
     /// Guest signer expiry refreshes exactly once, then the loop retries with

@@ -6,9 +6,8 @@
 //!
 //! - [`LiveConnection::open`] consumes a `SignedFetch` — the `push_server` and `route_params` an
 //!   `/webcast/im/fetch/` response used to carry. Kept for fixtures and the replay example.
-//! - [`LiveConnection::open_uri`] takes a URI the caller built and signed. This is what the web
-//!   player does: with `wsDirect` on it builds the socket URI itself and signs the query with
-//!   `registerWsSigner`, so no `im/fetch` response is involved. See
+//! - [`LiveConnection::open_uri`] takes a URI the caller built and signed. The caller selects the
+//!   signing profile. Direct connections do not consume an `im/fetch` response. See
 //!   [`ttl_sign_core::DirectSocketParams`].
 //!
 //! Two things this crate deliberately **does not** do:
@@ -75,9 +74,12 @@ pub enum WsError {
     #[error("WebSocket handshake refused with HTTP {0}")]
     HttpStatus(u16),
 
-    /// A disconnect before room entry is a network symptom, not proof of expiry.
-    #[error("connection closed before room entry")]
+    /// A disconnect before the first room event does not establish expiry.
+    #[error("connection closed before the first room event")]
     HandshakeClosed,
+
+    #[error("the server closed the socket for a policy violation")]
+    PolicyClosed,
 
     #[error("could not decode protobuf: {0}")]
     Decode(String),
@@ -120,6 +122,9 @@ impl Default for ConnectConfig {
 pub struct LiveConnection {
     stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
     internal_ext: String,
+    // Created only after enter_room has been sent. Control and empty frames
+    // cannot demonstrate that the room is delivering messages.
+    awaiting_first_event: bool,
     room_id: u64,
     heartbeat_sequence: u64,
     last_ack_duration: Duration,
@@ -348,6 +353,7 @@ impl LiveConnection {
         Ok(Self {
             stream,
             internal_ext: internal_ext.to_string(),
+            awaiting_first_event: true,
             room_id,
             heartbeat_sequence: INITIAL_HEARTBEAT_SEQUENCE,
             last_ack_duration: Duration::ZERO,
@@ -368,12 +374,6 @@ impl LiveConnection {
         &self.uri
     }
 
-    /// Read the next `msg` frame.
-    ///
-    /// Transport frames (`hb`, `ack`, `im_enter_room_resp`, …) are consumed here and are not
-    /// returned. Acks and heartbeats are sent automatically.
-    ///
-    /// Returns `None` when the connection closes cleanly.
     /// Duration of the most recent ACK write attempt.
     pub fn last_ack_duration(&self) -> Duration {
         self.last_ack_duration
@@ -384,7 +384,25 @@ impl LiveConnection {
         self.last_ack_was_sent
     }
 
+    /// Read and acknowledge the next batch. A clean EOF before the first
+    /// event is a handshake failure. After delivery it returns None.
     pub async fn next_message(&mut self) -> Option<Result<LiveMessage, WsError>> {
+        let incoming = self.read_message().await;
+        match incoming {
+            None | Some(Err(WsError::Closed(_))) if self.awaiting_first_event => {
+                Some(Err(WsError::HandshakeClosed))
+            }
+            Some(Ok(message)) => {
+                if self.awaiting_first_event && contains_event(&message.payload) {
+                    self.awaiting_first_event = false;
+                }
+                Some(Ok(message))
+            }
+            other => other,
+        }
+    }
+
+    async fn read_message(&mut self) -> Option<Result<LiveMessage, WsError>> {
         loop {
             tokio::select! {
                 _ = self.heartbeat.tick() => {
@@ -398,8 +416,11 @@ impl LiveConnection {
                         None => return None,
                         Some(Err(e)) => return Some(Err(WsError::Closed(e.to_string()))),
                         Some(Ok(WsMessage::Close(frame))) => {
+                            if frame.as_ref().is_some_and(|f| u16::from(f.code) == 1008) {
+                                return Some(Err(WsError::PolicyClosed));
+                            }
                             let reason = frame
-                                .map(|f| format!("{} {}", f.code, f.reason))
+                                .map(|f| format!("code {}", u16::from(f.code)))
                                 .unwrap_or_else(|| "no reason provided".into());
                             return Some(Err(WsError::Closed(reason)));
                         }
@@ -611,6 +632,37 @@ fn parse_handshake_options(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Inspect only the outer envelope until the first event. Never decode or
+/// copy the application payload on the transport path.
+fn contains_event(payload: &[u8]) -> bool {
+    use ttl_sign_core::proto::Reader;
+    let mut batch = Reader::new(payload);
+    while let Some(Ok((number, field))) = batch.next_field() {
+        if number != 1 {
+            continue;
+        }
+        let Some(bytes) = field.as_bytes() else {
+            continue;
+        };
+        let mut event = Reader::new(bytes);
+        let mut named = false;
+        while let Some(field) = event.next_field() {
+            match field {
+                Ok((1, value)) => named = value.as_str().is_some_and(|name| !name.is_empty()),
+                Ok(_) => (),
+                Err(_) => {
+                    named = false;
+                    break;
+                }
+            }
+        }
+        if named {
+            return true;
+        }
+    }
+    false
+}
+
 /// Last field wins, matching protobuf scalar semantics; never reuse a previous batch's extension.
 fn batch_ack_metadata(payload: &[u8]) -> Result<(&str, bool), WsError> {
     use ttl_sign_core::proto::{Reader, WireValue};
@@ -653,6 +705,74 @@ fn gunzip(data: &[u8]) -> Result<Vec<u8>, WsError> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn post_enter_close_requires_a_real_event_to_end_the_handshake() {
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        for (deliver, policy) in [(false, false), (true, false), (false, true)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let first = ws.next().await.unwrap().unwrap().into_data();
+                assert_eq!(
+                    PushFrame::decode(&first).unwrap().payload_type,
+                    "im_enter_room"
+                );
+                for (kind, payload) in [
+                    ("im_enter_room_resp", vec![]),
+                    ("msg", vec![0x12, 1, b'x']),
+                    (
+                        "msg",
+                        if deliver {
+                            vec![10, 3, 10, 1, b'm']
+                        } else {
+                            vec![]
+                        },
+                    ),
+                ] {
+                    let frame = PushFrame {
+                        payload_type: kind.into(),
+                        payload,
+                        ..Default::default()
+                    };
+                    ws.send(WsMessage::Binary(frame.encode().into()))
+                        .await
+                        .unwrap();
+                }
+                ws.close(policy.then_some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "private".into(),
+                }))
+                .await
+                .unwrap();
+                let _ = tokio::time::timeout(Duration::from_secs(1), ws.next()).await;
+            });
+            let mut socket = LiveConnection::open_uri(
+                &format!("ws://{address}/?room_id=1"),
+                &CookieJar::parse("ttwid=test"),
+                "test",
+                "",
+                &ConnectConfig::default(),
+            )
+            .await
+            .unwrap();
+            for _ in 0..2 {
+                socket.next_message().await.unwrap().unwrap();
+            }
+            let error = socket.next_message().await.unwrap().unwrap_err();
+            assert!(
+                match (deliver, policy) {
+                    (_, true) => matches!(error, WsError::PolicyClosed),
+                    (true, _) => matches!(error, WsError::Closed(_)),
+                    _ => matches!(error, WsError::HandshakeClosed),
+                },
+                "{error:?}"
+            );
+            peer.await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn ack_write_failure_is_returned_and_not_reported_as_success() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

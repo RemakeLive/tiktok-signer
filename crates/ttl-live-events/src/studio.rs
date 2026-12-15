@@ -330,6 +330,18 @@ pub struct FansEvent {
     pub score: Option<i64>,
     pub is_super_fan: Option<bool>,
     pub upgraded_level: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrance_guidance: Option<Box<FansGuidance>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FansGuidance {
+    pub guidance_type: i32,
+    pub text: String,
+    pub icon_url: Option<String>,
+    pub container_text: Option<String>,
+    pub has_link: bool,
+    pub extra_count: usize,
 }
 
 pub(crate) fn fans_event(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
@@ -341,6 +353,23 @@ pub(crate) fn fans_event(bytes: &[u8]) -> Result<LiveEvent, prost::DecodeError> 
         score: m.fans_level_info.as_ref().map(|f| f.score),
         is_super_fan: m.fans_level_info.map(|f| f.is_super_fan),
         upgraded_level: m.fans_level_upgrade_info.map(|f| f.level),
+        entrance_guidance: m
+            .data
+            .and_then(|data| data.entrance_guidance_data)
+            .map(|g| {
+                let container = g.entrance_guidance_container;
+                Box::new(FansGuidance {
+                    guidance_type: g.guidance_type,
+                    text: text_string(g.text.as_ref()),
+                    icon_url: g.icon.as_ref().and_then(emote_image_url_from),
+                    container_text: container
+                        .as_ref()
+                        .and_then(|c| c.text.as_ref())
+                        .map(|t| text_string(Some(t))),
+                    has_link: container.as_ref().is_some_and(|c| !c.schema.is_empty()),
+                    extra_count: container.as_ref().map_or(0, |c| c.extra.len()),
+                })
+            }),
     }))
 }
 

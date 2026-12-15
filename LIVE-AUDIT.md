@@ -161,3 +161,29 @@ print(dict(totals), len(methods), dict(statuses))
 assert statuses == {"normalized": 1356}
 PYTHON
 ```
+
+## Wider replay and player check on 2026-12-15
+
+The additional run used all retained `batch-*.pb` files under `.local/live-*/`.
+These samples include the 100-room subset above and may overlap. Counts refer to
+observations, with no claim of unique events or rooms. Across 859 batches, all
+3,594 observations normalized in Rust, with parity across the four decode modes.
+The audit counted 37 distinct methods, 63 inline emotes, zero untracked methods
+and zero truncations. The Node decoder also recognized all 37 methods.
+
+Two GiftGallery events and one FansEvent supplied the shapes for reduced tests.
+The latter carried entrance guidance at field path 21.6. The single Envelope
+event cannot answer what an HTTP viewer can read. BattleGameplay, Competition
+and additional subscription or gift methods had no new payloads. Their existing
+coverage remains unchanged. See the [emote fixture](docs/20-live-emotes.md#optional-inline-rendering)
+for the Studio comment convention.
+
+Two cookie-free public asset checks reported three differences among 55 facts.
+The socket chunk called `registerWsSigner`, with inputs `X-MS-Q` and `X-MS-STUB`
+and output `X-Gnarly`. No `frontierSign` call was detected in that chunk. The
+weekly check will flag this while the October fixture remains pinned. No live
+socket was opened to assess acceptance of either profile in this run.
+
+Local release stress passed in inline and buffered mode, each with 256 loopback
+connections, 25,600 gzip batches and 76,800 events. The local callback smoke ran
+one second at each of three rates. The monthly job requests 1,800 seconds.

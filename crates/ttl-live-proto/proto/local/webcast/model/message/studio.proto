@@ -187,6 +187,27 @@ message WebcastFansEventMessage {
   int32 event_type = 11;
   FansLevelInfo fans_level_info = 12;
   FansLevelUpgradeInfo fans_level_upgrade_info = 13;
+  FansEventData data = 21;
+}
+
+// Studio 1.42.0, 75525.0f7add0b. Retained event type 7 carried 21.6.
+// Leave other branches unknown until they have traffic evidence.
+message FansEventData {
+  FansEntranceGuidance entrance_guidance_data = 6;
+}
+
+message FansEntranceGuidance {
+  common.Text text = 1;
+  base.ImageModel icon = 2;
+  int32 guidance_type = 5;
+  FansGuidanceContainer entrance_guidance_container = 103;
+}
+
+message FansGuidanceContainer {
+  string guidance_key = 1;
+  common.Text text = 2;
+  string schema = 3;
+  map<string, string> extra = 101;
 }
 
 message AnchorToolModification {

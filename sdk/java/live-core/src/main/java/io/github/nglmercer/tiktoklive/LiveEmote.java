@@ -12,8 +12,8 @@ package io.github.nglmercer.tiktoklive;
  * @param id the original emote identifier, verbatim
  * @param shortcode the textual shortcode such as {@code [laughcry]}, when known
  * @param imageUrl artwork URL taken from the protobuf {@code ImageModel}, validated as absolute http(s)
- * @param index the raw {@code EmoteWithIndex.index}; its unit is unconfirmed, so it is preserved
- *     unmodified and never used to slice text
+ * @param index raw Studio comment position in Unicode code points, counting each preceding
+ *     inline emote as one position. Preserve the original comment when rendering.
  * @param emoteType the raw {@code EmoteModel.emote_type} value when non-zero
  * @param packageId the original package identifier for creator-specific or custom emotes
  */

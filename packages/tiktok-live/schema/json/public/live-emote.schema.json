@@ -14,7 +14,7 @@
     "imageUrl": { "type": "string", "format": "uri", "description": "Artwork URL from the protobuf ImageModel." },
     "index": {
       "type": "integer",
-      "description": "Raw EmoteWithIndex.index. Its unit is not confirmed, so it is preserved unmodified and never used to slice text."
+      "description": "Raw EmoteWithIndex.index. Studio counts Unicode code points and one position per preceding emote. The original comment stays unchanged."
     },
     "emoteType": { "type": "integer", "description": "Raw EmoteModel.emote_type enum value when non-zero." },
     "packageId": { "type": "string", "description": "Original package identifier for creator-specific or custom emotes." },

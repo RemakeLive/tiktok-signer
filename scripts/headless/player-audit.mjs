@@ -200,7 +200,11 @@ const record = {
   facts,
 };
 
-if (!stored || flag('--update')) {
+if (!stored && !flag('--update')) {
+  console.error('Missing reviewed player fixture. Use --update only after review.');
+  process.exit(1);
+}
+if (flag('--update')) {
   fs.mkdirSync(path.dirname(FIXTURE), { recursive: true });
   fs.writeFileSync(FIXTURE, `${JSON.stringify(record, null, 2)}\n`);
   console.log(`wrote ${path.relative(ROOT, FIXTURE)}`);
@@ -221,6 +225,10 @@ function flatten(value, trail = '', out = {}) {
   return out;
 }
 
+console.log('Socket chunk calls', {
+  frontierSign: /\.frontierSign\s*\(/.test(imChunk),
+  registerWsSigner: /registerWsSigner\s*\(/.test(imChunk),
+});
 const before = flatten(stored.facts);
 const after = flatten(facts);
 const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();

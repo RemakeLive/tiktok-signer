@@ -12,9 +12,10 @@ import { inflateRawSync } from 'node:zlib';
 
 const DEFAULT_VERSION = '1.0.0.388';
 const MAX_BUNDLE_BYTES = 8 * 1024 * 1024;
-const usage = `usage: node scripts/update-webmssdk.mjs [--version ${DEFAULT_VERSION}] [--url URL] [--output webmssdk.js] [--write] [--expected-sha256 HEX]
+const usage = `usage: node scripts/update-webmssdk.mjs [--version ${DEFAULT_VERSION}] [--url URL] [--output webmssdk.js] [--write | --download-pinned] [--expected-sha256 HEX]
 
-Without --write the script only downloads and validates the candidate. With --write it atomically
+By default the script only validates a candidate. --download-pinned saves the verified
+identity fixture's bundle at --output without modifying pins or fixtures. With --write it atomically
 writes the bundle, updates the Worker, Node, Rust, Java and Android runtime pins, and writes a minimal research
 identity fixture for the validated bundle.`;
 
@@ -23,11 +24,24 @@ if (args.help) {
   console.log(usage);
   process.exit(0);
 }
+if (args.downloadPinned) {
+  if (args.write || args.url || args.version || args.expectedSha256 || !args.output) {
+    throw new Error('--download-pinned requires only --output and cannot update a pin');
+  }
+  const fixture = new URL(`../fixtures/research/webmssdk-identity-${DEFAULT_VERSION}.json`, import.meta.url);
+  const { bundle } = JSON.parse(await readFile(fixture, 'utf8'));
+  if (!/^[0-9a-f]{64}$/.test(bundle?.sha256) ||
+      bundle.endpoint !== `https://sf16-website-login.neutral.ttwstatic.com/obj/tiktok_web_login_static/webmssdk/${DEFAULT_VERSION}/webmssdk.js`) {
+    throw new Error('missing or invalid reviewed bundle identity');
+  }
+  args.expectedSha256 = bundle.sha256;
+  args.url = bundle.endpoint;
+}
 const version = args.version ?? DEFAULT_VERSION;
 const url = args.url ?? `https://sf16-website-login.neutral.ttwstatic.com/obj/tiktok_web_login_static/webmssdk/${version}/webmssdk.js`;
 const output = path.resolve(args.output ?? 'webmssdk.js');
 
-const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+const response = await fetch(url, { redirect: args.downloadPinned ? 'error' : 'follow', signal: AbortSignal.timeout(30_000) });
 if (!response.ok) throw new Error(`bundle download failed with HTTP ${response.status}`);
 const bytes = new Uint8Array(await response.arrayBuffer());
 if (bytes.length === 0 || bytes.length > MAX_BUNDLE_BYTES) {
@@ -57,6 +71,9 @@ const report = {
 };
 console.log(JSON.stringify(report, null, 2));
 
+if (args.downloadPinned) {
+  await writeFile(output, bytes, { flag: 'wx', mode: 0o600 });
+}
 if (args.write) {
   const pins = await preparePins(url, sha256, version);
   await mkdir(path.dirname(output), { recursive: true });
@@ -78,6 +95,7 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') result.help = true;
+    else if (arg === '--download-pinned') result.downloadPinned = true;
     else if (arg === '--write') result.write = true;
     else if (arg === '--version') result.version = requiredValue(argv, ++index, arg);
     else if (arg === '--url') result.url = requiredValue(argv, ++index, arg);

@@ -31,7 +31,17 @@ the port could mint tickets.
 An existing session can be supplied with
 `TTL_SESSION_COOKIE` or `TTL_SESSION_FILE`; otherwise the service bootstraps one anonymous web
 identity at startup. Supplied jars require a nonempty `ttwid`. A `sessionid` or
-`sessionid_ss` marker selects account mode without verifying the account. A jar
+`sessionid_ss` marker makes the Rust broker check the supplied account once
+on startup. Include `passport_csrf_token` or `passport_csrf_token_default`.
+The check sends the configured cookies and CSRF header directly to
+`https://www.tiktok.com/passport/account/info/v2/` using the Studio 1.42.0
+form. It follows no redirects, saves no response and never downgrades to
+a guest. Passport error 1066 yields `SessionExpired`. Missing tokens, other
+refusals, invalid responses and transport failures also stop startup.
+This is a change for existing exports. The request contract was tested with
+synthetic responses only. Success cannot establish access to a room.
+Use a dedicated viewer account only with trusted ticket recipients, as the
+ticket includes the cookie header. A jar
 without either marker is a guest. The Rust service renews a guest before I/O
 when the server-supplied cookie deadline expires. Login requirements, challenges
 and transport errors do not cause identity replacement.

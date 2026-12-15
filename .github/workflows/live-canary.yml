@@ -1,0 +1,61 @@
+name: LIVE weekly canary
+
+on:
+  schedule:
+    - cron: '17 9 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-canary-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bundle-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check committed runtime pins
+        run: node --test scripts/webmssdk-pins.test.mjs scripts/headless/envelope-detail.test.mjs
+      - name: Download only the reviewed bundle
+        run: node scripts/update-webmssdk.mjs --download-pinned --output "$RUNNER_TEMP/webmssdk.js"
+      - name: Run required embedded and mobile parity
+        env:
+          TTL_BUNDLE: ${{ runner.temp }}/webmssdk.js
+        run: |
+          test -s "$TTL_BUNDLE"
+          cargo test --locked -p ttl-sign-embedded --test parity
+          cargo test --locked -p ttl-sign-mobile --test mobile_sign
+          git diff --exit-code
+  discovery-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify local refusal, status and empty responses by route
+        run: cargo test --locked -p ttl-live-discovery --lib
+  public-player:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Require the expected public player profile
+        run: |
+          node --test scripts/headless/lib/player-assets.test.mjs
+          node -e "require('node:assert/strict').equal(require('./fixtures/research/player-transport-v1.json').facts.ws_signer, 'frontierSign')"
+          node scripts/headless/player-audit.mjs

@@ -497,3 +497,26 @@ function giftMetadata(m: WebcastGiftMessage): Partial<Omit<GiftEvent, 'method' |
   }
   return result;
 }
+
+export type ChatPart = { type: 'text'; text: string } | { type: 'emote'; emote: LiveEmote };
+
+/** Studio comment positions count code points and preceding emotes. Keep the original text intact. */
+export function spliceInlineEmotes(text: string, emotes: readonly LiveEmote[] = []): ChatPart[] {
+  const ordered = emotes.slice(0, MAX_EMOTES_PER_EVENT)
+    .filter(emote => Number.isSafeInteger(emote.index))
+    .sort((a, b) => a.index! - b.index!);
+  const parts: ChatPart[] = [];
+  let position = 0;
+  let offset = 0;
+  ordered.forEach((emote, previous) => {
+    const start = offset;
+    while (position < emote.index! - previous && offset < text.length) {
+      offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+      position++;
+    }
+    if (offset > start) parts.push({ type: 'text', text: text.slice(start, offset) });
+    parts.push({ type: 'emote', emote });
+  });
+  if (offset < text.length) parts.push({ type: 'text', text: text.slice(offset) });
+  return parts;
+}

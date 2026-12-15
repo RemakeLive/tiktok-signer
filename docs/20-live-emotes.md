@@ -46,10 +46,9 @@ from an explicit zero, and a guessed default is worse than a missing key.
   (IDNA) hostnames are accepted. The raw pre-parse authority is checked in
   every language before handing the string to the native parser, so no
   implementation can silently normalise a malformed value into a valid one.
-* `index` — the raw `EmoteWithIndex.index`. Its unit is **not confirmed**
-  (UTF-8 bytes, code points and UTF-16 units are all plausible), so it is
-  preserved unmodified, text is never sliced with it, and the original comment is
-  never rewritten. Standalone emotes carry no index.
+* `index` — raw `EmoteWithIndex.index`. Studio 1.42.0 counts Unicode code
+  points plus one position per earlier inline emote. Standalone emotes carry
+  no index. Decoding preserves the original comment and offset.
 * `emoteType` — the raw `EmoteModel.emote_type` value, omitted when `0`
   (`EMOTE_TYPE_NORMAL` is indistinguishable from absent).
 * `packageId` — `EmoteModel.package_id` when non-empty (creator-specific and
@@ -59,6 +58,23 @@ Both paths may also include `uuid`, `auditStatus`, `emoteScene`, `imageWidth`,
 `imageHeight`, `imageUri` and `imageIsAnimated`. UUID and URI limits are 128
 and 2,048 UTF-8 bytes. Proto3 default values are omitted. Treat the URI as an
 opaque asset identifier. Only the validated image URL is a download candidate.
+
+## Optional inline rendering
+
+Use Rust `splice_inline_emotes(&comment, &emotes)` or Node
+`spliceInlineEmotes(comment, emotes)`. Both return separate text and emote
+parts, keep wire order for ties, clamp offsets to the remaining text and skip
+missing indices. Supply all indexed emotes before filtering by artwork.
+If the decoder dropped an earlier invalid emote, later positions can shift.
+Render text as text and use a placeholder for absent artwork.
+
+Studio's comment editor counts code points and the detail renderer subtracts
+earlier emotes before slicing the array of code points. An observed position
+of 40 matches a 40-code-point comment with 47 UTF-16 units and 62 UTF-8 bytes.
+The [shared fixture](../fixtures/events/studio-emote-offsets.json) substitutes
+text of the same lengths. Its other cases exercise consecutive emotes, combining
+marks and invalid offsets. The convention applies to Studio inline comments.
+Other clients or built-in textual emoji tokens may differ.
 
 ## Bounds and isolation
 
@@ -97,7 +113,7 @@ than against themselves.
 emote** observed on 2026-10-25. Rust and Node verify its content, normalized emote
 metadata and original wire presence against the Node oracle. The multi-room
 audit retains private original captures for full replay. This does not establish
-real standalone `WebcastEmoteChatMessage` coverage or the general unit of `index`.
+real standalone `WebcastEmoteChatMessage` coverage.
 
 ## Android speech
 

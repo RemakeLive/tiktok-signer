@@ -2,8 +2,7 @@
 
 Reviewed 2026-12-15 against signer `0545484`, the separate `tiktok-studio` research
 checkout `d1c1193` (Studio 1.42.0, `docs/plan-signer.md` and `sdk-kit`), and
-midulive `fdef906`. This record separates implemented viewer support from proposed host features. The measurements below
-are offline. The other checkouts are reference material and are unnecessary to build this repo.
+midulive `fdef906`. This record separates implemented viewer support from proposed host features. Event replays are offline. The player check reads public assets. The other checkouts are reference material and are unnecessary to build this repo.
 
 ## Decision
 
@@ -63,8 +62,10 @@ Only the retained subset was replayed. Its distribution favors infrequent method
   new signer before swapping it. Rust mobile hosts may use
   `LiveClient::connect_guest` with a provider and a server-supplied expiry.
   JNI callers supplying plain headers own renewal.
-- A confirmed expiry allows one guest replacement before a successful open.
-  A pre-open disconnect is a transport symptom. HTTP denials, verification and
+- A confirmed expiry allows one guest replacement before the first decoded
+  event. A close during entry raises `HandshakeClosed`. Reopening without
+  delivery keeps the accumulated failures. A disconnect alone is a transport
+  symptom. HTTP denials, verification and
   rate limits do not warrant rotating identities. The caller owns a direct
   ticket's socket and must obtain a new ticket for each reconnect.
 
@@ -72,11 +73,12 @@ Only the retained subset was replayed. Its distribution favors infrequent method
 
 - The [local descriptors](../crates/ttl-live-proto/proto/local/webcast/model/message/)
   extend the unchanged upstream tree. Rust, Node and Java consume both roots.
-  There are 775 message types, 82 registered Webcast methods, 80 typed room
+  There are 779 message types, 82 registered Webcast methods, 80 typed room
   methods and a separate Digg alias for Like. PushFrame and ImEnterRoom remain
   transport records.
-- The eight methods above have retained evidence. GiftGallery, FansEvent,
-  AnchorToolModification, GameGuess PinCard, Toast and Widgets have synthetic
+- The eight methods above have retained evidence. The wider replay also
+  found two GiftGallery events and one FansEvent with entrance guidance.
+  Reduced tests preserve the observed shapes. AnchorToolModification, GameGuess PinCard, Toast and Widgets have synthetic
   tests based on Studio binary readers. CohostLayoutUpdate, BattleGameplay,
   Competition, CompetitionContributor and System also have synthetic tests.
   Unverified nested battle blocks expose presence or counts. The raw envelope
@@ -100,11 +102,35 @@ for an authorized check. Offline CI exercises the output sanitizer.
 cargo run -p ttl-live-discovery --example discovery-canary -- --live HANDLE
 ```
 
-The proposed retry with a signature after HTTP 403 is excluded. A refusal
-ends the request. A signed route or an account validation probe would need
-a documented authorization contract. A Studio Passport result cannot verify
-viewer access. Review the [schema licensing notes](../crates/ttl-live-proto/README.md)
+Discovery preserves status, refusal and empty response errors. The Rust
+broker checks exported accounts [once at startup](15-direct-live-api.md).
+A successful Passport response cannot verify viewer access. Review the
+[schema licensing notes](../crates/ttl-live-proto/README.md)
 before hosting a relay.
+
+### Manual envelope detail check
+
+For one active envelope already visible to an authorized web viewer, supply
+`TTL_SESSION_FILE` (a dedicated viewer Cookie header), `TTL_ROOM_ID`,
+`TTL_ENVELOPE_ID` and `TTL_ENVELOPE_IDC` through the local environment.
+Run `node scripts/headless/envelope-detail.mjs --live`. It makes one detail
+POST to the fixed viewer host with the Studio form and reports only the
+time, classification and recognized field names or HTTP status. It never
+claims a reward. A successful status without recognizable detail is inconclusive.
+Only offline response tests have run. The retained event alone cannot prove
+that the viewer endpoint supports this form. No public SDK method was added.
+
+### Scheduled checks
+
+The [weekly canary](../.github/workflows/live-canary.yml) runs Tuesdays at
+09:17 UTC. It checks embedded and mobile parity with a mandatory reviewed
+bundle, tests the three discovery failure cases locally and compares public
+player assets with the October fixture. Investigate drift before accepting
+a fixture change. A public asset change does not establish server behavior.
+The [monthly endurance job](../.github/workflows/live-endurance.yml) runs at
+08:43 UTC on the first day, with 256 loopback connections in both dispatch
+modes followed by a 30-minute native callback soak. Both workflows support
+manual dispatch and need no account cookies.
 
 ## P3 — Host app and creator adapter
 
@@ -149,7 +175,7 @@ export TTL_BUNDLE="$PWD/webmssdk.js"
 cargo test --locked --offline --workspace --features ttl-sign-mobile/live,ttl-sign-mobile/jni
 cargo test --locked --offline -p ttl-sign-headless --features legacy-im-fetch
 cargo test --locked --offline -p ttl-live-discovery --example discovery-canary
-node --test scripts/webmssdk-pins.test.mjs
+node --test scripts/webmssdk-pins.test.mjs scripts/headless/{lib/player-assets,envelope-detail}.test.mjs
 (cd packages/tiktok-live && npm run generate && npm run typecheck && npm test)
 (cd sdk/java && ./gradlew --offline build)
 ```

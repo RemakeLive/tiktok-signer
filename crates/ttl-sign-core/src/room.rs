@@ -123,15 +123,8 @@ fn string_at(value: &serde_json::Value, key: &str) -> String {
         .to_string()
 }
 
-// --- Signed webcast REST endpoints -------------------------------------------------
-//
-// These are **not** unsigned like the lookup above. They live on `webcast.tiktok.com` and
-// require the SDK signature, but the page's patched `fetch` adds it automatically, so the
-// engine only has to build the URL and issue the request from inside the page.
-//
-// Verified against a real room on 2026-08-10: both answer `200` with
-// `Response.type == "cors"`, so the body is readable from the page (unlike
-// `/webcast/im/fetch/`, which returns no CORS headers).
+// Webcast REST URL builders. Discovery sends unsigned reads. The service
+// may enforce different requirements by route, region or session.
 
 const WEBCAST_API_BASE: &str = "https://webcast.tiktok.com/webcast";
 const WEBCAST_APP_ID: &str = "1988";
