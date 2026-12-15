@@ -49,6 +49,7 @@ export interface SessionIdentity {
   cookie: string;
   authenticated: boolean;
   deviceId?: string;
+  expiresAt?: number;
 }
 
 export interface GuestSessionOptions {
@@ -108,6 +109,8 @@ export async function bootstrapGuestSession({
   retryDelayMs: requestedRetryDelayMs = DEFAULT_GUEST_RETRY_DELAY_MS,
   signal,
 }: GuestSessionOptions = {}): Promise<SessionIdentity> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const retries = boundedRetries(requestedRetries);
   const retryDelayMs = boundedRetryDelay(requestedRetryDelayMs);
   let lastNoCookies: GuestSessionError | null = null;
@@ -121,7 +124,7 @@ export async function bootstrapGuestSession({
           'user-agent': userAgent,
           'accept-language': 'en-US,en;q=0.9',
         },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+        signal,
       });
     } catch {
       throw new GuestSessionError(
@@ -131,7 +134,9 @@ export async function bootstrapGuestSession({
     }
 
     const jar = new Map<string, string>();
-    absorbCookies(jar, response);
+    const lines = response.headers?.getSetCookie?.() ?? [];
+    absorbCookies(jar, { headers: { getSetCookie: () => lines } });
+    const expiresAt = guestExpiry(lines);
     // Drain the navigation before using the identity. This also makes the helper work with fetch
     // implementations that defer connection cleanup until the response body is consumed.
     await response.arrayBuffer();
@@ -143,7 +148,7 @@ export async function bootstrapGuestSession({
         response.status,
       );
     }
-    if (!response.ok) {
+    if (response.status !== 200) {
       throw new GuestSessionError(
         'UNKNOWN',
         `TikTok anonymous guest bootstrap returned HTTP ${response.status}`,
@@ -154,11 +159,15 @@ export async function bootstrapGuestSession({
     // Some ordinary `/live` responses are HTTP 200 but carry no Set-Cookie headers. Treat an
     // empty value as unusable too, then make only a small, bounded number of fresh attempts.
     const ttwid = jar.get('ttwid')?.trim();
-    if (ttwid) {
+    if (jar.get('sessionid')?.trim() || jar.get('sessionid_ss')?.trim()) {
+      throw new GuestSessionError('UNKNOWN', 'unexpected account cookie in anonymous bootstrap');
+    }
+    if (ttwid && (expiresAt === undefined || expiresAt > Date.now())) {
       const deviceId = jar.get('tt_webid_v2') || jar.get('tt_webid');
       return {
         cookie: cookieHeader(jar),
         authenticated: false,
+        ...(expiresAt === undefined ? {} : { expiresAt }),
         ...(deviceId ? { deviceId } : {}),
       };
     }
@@ -235,4 +244,14 @@ export function absorbCookies(jar: Map<string, string>, response: CookieResponse
     }
   }
   return names;
+}
+
+// Only the last ttwid assignment matters. Max-Age takes precedence over Expires.
+function guestExpiry(lines: string[]): number | undefined {
+  const cookie = [...lines].reverse().find(line => /^\s*ttwid=/.test(line));
+  if (!cookie) return;
+  const age = /;\s*max-age=(-?\d+)\s*(?:;|$)/i.exec(cookie)?.[1];
+  if (age !== undefined) return Date.now() + Number(age) * 1000;
+  const date = Date.parse(/;\s*expires=([^;]+)/i.exec(cookie)?.[1] ?? '');
+  return Number.isFinite(date) ? date : undefined;
 }

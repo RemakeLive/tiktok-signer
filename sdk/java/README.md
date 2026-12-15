@@ -56,7 +56,7 @@ Maven resolves the locally installed artifacts:
 
 `live-core` has no dependencies. Client/presence use OkHttp and Jackson; client additionally uses
 protobuf-java. `live-proto` is an internal Gradle module, generated locally using pinned protoc
-from `../../crates/ttl-live-proto/proto/v3`. The client JAR bundles those generated classes and
+from both `v3` and `local` under `../../crates/ttl-live-proto/proto/`. The client JAR bundles those generated classes and
 upstream notices, so consumers do not need an unpublished proto artifact. Builds never download
 TikTok schemas. Dependency/tool downloads are normal on the first build; tests use no TikTok network.
 

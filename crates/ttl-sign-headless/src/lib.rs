@@ -1,79 +1,23 @@
-//! A [`SignerBackend`] that needs no browser.
+//! Browser-free direct socket tickets for viewer sessions.
 //!
-//! This is the production replacement for the WebView signer. It builds the `/webcast/im/fetch/`
-//! query with [`ttl_sign_core::params`], has an external signer sign it, issues the request, and
-//! decodes the response into the same [`SignedFetch`] every other backend returns — so the sign
-//! server, the connector, and the contract tests are unchanged.
-//!
-//! It does not sign. Signing is a [`UrlSigner`], which today is `ttl_sign_embedded::EmbeddedSigner`
-//! running the real bundle in an embedded JavaScript engine. Swapping in another implementation is
-//! one constructor argument and nothing else — which is how the Node subprocess that used to fill
-//! this slot was removed without touching this crate.
-//!
-//! # The transport request is not signed
-//!
-//! It was, until 2026-08-18, and that was the defect. The live page's own signing allowlist —
-//! read out of `static/js/main.*.js`, where the app calls `byted_acrawler.init` — covers seven GET
-//! paths and twenty-two POST paths on `webcast.tiktok.com`, all wallet, KYC, `room/chat` and
-//! `room/enter`. **`/webcast/im/fetch/` is on neither list**, so a browser sends it with no
-//! signature at all, and the service refuses one that carries a signature it never expects:
-//!
-//! | Form | Result |
-//! |---|---|
-//! | unsigned | **200** |
-//! | `X-Bogus` alone | 200, empty |
-//! | with `X-Gnarly` or `X-Dynosaur`, any content | **403** |
-//!
-//! That is why the 403 was insensitive to every input the signature reads: it was never about the
-//! value. `scripts/headless/im-fetch-bisect.mjs` has the dated rows.
-//!
-//! The query matters as much as the absence of a signature, and the same chunk supplies it —
-//! `version_code` is `180800`, the initial fetch sends `cursor=0`, `internal_ext=0` and
-//! `last_rtt=-1`, and its builder deletes empty values, so `cursor=` is a request no player makes.
-//! [`ttl_sign_core::params::FetchParams`] now builds that query.
-//!
-//! # The signer is still needed, for `room/enter`
-//!
-//! `/webcast/room/enter/` *is* on the POST allowlist, and it is the one endpoint measured here that
-//! verifies a signature — unsigned and `X-Bogus`-only are both refused with 403, while the full
-//! computed suffix is accepted with 200. So the signature this project produces is **correct**, and
-//! `room/enter` is the oracle that proves it. `scripts/headless/enter-then-fetch.mjs` runs that
-//! sequence.
-//!
-//! # This is no longer the transport
-//!
-//! `im/fetch` answers 200 with **zero bytes**, and nothing about the request explains it: ruled out
-//! are the signature in either direction, three parameter sets, `resp_content_type`, five hosts, the
-//! `x-tt-target-idc` header, identity down to no cookies, and the room. The player's own code
-//! explains it instead. Its IM SDK is configured with `wsDirect: "1"` and a `socketHost`, and then
-//! builds and signs the message socket URI itself; `im/fetch` still runs under
-//! `fetchBeforeWsSuccess`, but only as a best-effort first page of messages, so nothing depends on
-//! its answer.
-//!
-//! The live path is therefore [`ttl_sign_core::DirectSocketParams`] plus
-//! [`ttl_live_discovery::SigningProduct::WsDirect`], which is what
-//! `cargo run -p ttl-live-discovery --example live-check` runs. This backend is kept because it is
-//! the one place the `im/fetch` request shape is written down correctly, and because the sign
-//! server and the contract tests are built on its [`SignedFetch`]. An empty body is reported as
-//! [`RejectReason::EmptyBody`].
-//!
-//! # What it requires
-//!
-//! - **An authenticated session.** [`HeadlessConfig::session`] takes the same jar the WebView
-//!   path loaded.
-//! - **A signer**, for `room/enter`. Not for the transport request.
-//!
+//! The headless backend signs the socket URI and returns a `SignedFetch`
+//! describing its parameters. It never needs to fetch an HTTP first page.
+//! Enable `legacy-im-fetch` only for offline compatibility and research.
+//! Signing runs in the caller-supplied `UrlSigner`.
+
 use std::time::Duration;
 
 use ttl_live_discovery::{SigningProduct, UrlSigner};
-use ttl_sign_core::params::{DirectSocketParams, FetchParams};
+#[cfg(feature = "legacy-im-fetch")]
+use ttl_sign_core::params::FetchParams;
+use ttl_sign_core::params::{random_device_id, DirectSocketParams};
 use ttl_sign_core::proto::FetchResult;
 use ttl_sign_core::{
     BackendFuture, ClientIdentity, CookieJar, Preset, RejectReason, SignError, SignOutcome,
     SignedFetch, SignerBackend, TransportRequest, WS_REUSE_PATH,
 };
 
-/// Default ceiling on one signing round trip, including the signer subprocess.
+/// Timeout for the optional legacy HTTP request.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Which `sup_ws_ds_opt` values to try, in order.
@@ -81,11 +25,12 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Which one the service honours varies between rooms and over time — both the WebView and this
 /// backend see the same variation — so a single value would fail intermittently for no reason the
 /// caller could act on.
+#[cfg(feature = "legacy-im-fetch")]
 const WS_DS_OPTIONS: [u8; 2] = [1, 0];
 
 pub struct HeadlessConfig {
     pub preset: Preset,
-    /// Account cookies. The transport endpoint refuses guests, so this is effectively required.
+    /// Viewer cookies for a guest or configured account.
     pub session: CookieJar,
     pub timeout: Duration,
 }
@@ -107,35 +52,53 @@ impl HeadlessConfig {
 
 /// Signs and issues the transport request without a browser.
 pub struct HeadlessBackend {
+    #[cfg(feature = "legacy-im-fetch")]
     http: reqwest::Client,
     signer: Box<dyn UrlSigner>,
     preset: Preset,
     session: CookieJar,
+    /// One `device_id` for this backend's whole identity lifetime.
+    ///
+    /// Minted once here (preferring the jar's `tt_webid_v2`, then `tt_webid`,
+    /// else random) and reused on every signed socket, so reconnects through
+    /// this backend keep presenting the same browser instead of a new one
+    /// per attempt.
+    device_id: String,
 }
 
 impl HeadlessBackend {
     pub fn new(config: HeadlessConfig, signer: Box<dyn UrlSigner>) -> Result<Self, SignError> {
+        #[cfg(feature = "legacy-im-fetch")]
         let http = reqwest::Client::builder()
             .user_agent(config.preset.user_agent())
             .timeout(config.timeout)
             .build()
             .map_err(|error| SignError::BackendUnavailable(error.to_string()))?;
+        let device_id = config
+            .session
+            .get("tt_webid_v2")
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                config
+                    .session
+                    .get("tt_webid")
+                    .filter(|value| !value.is_empty())
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(random_device_id);
         Ok(Self {
+            #[cfg(feature = "legacy-im-fetch")]
             http,
             signer,
             preset: config.preset,
             session: config.session,
+            device_id,
         })
     }
 
-    /// True when the configured session can actually reach the transport endpoint.
-    ///
-    /// A guest is accepted and answered with nothing, which is indistinguishable from a closed
-    /// room unless the caller checks this first.
+    /// Whether this identity carries an account marker.
     pub fn is_authenticated(&self) -> bool {
-        self.session
-            .get("sessionid")
-            .is_some_and(|value| !value.is_empty())
+        self.session.is_authenticated()
     }
 
     /// Issue the legacy `/webcast/im/fetch/` request, trying both `sup_ws_ds_opt` values.
@@ -146,6 +109,7 @@ impl HeadlessBackend {
     /// (`fixtures/research/bisect-ledger.json`). A caller wanting to reproduce that must configure
     /// its signer with a product this route accepts — [`TRANSPORT_PRODUCT`] is the socket's, and
     /// signs the wrong thing here.
+    #[cfg(feature = "legacy-im-fetch")]
     pub async fn im_fetch(&self, room_id: &str) -> SignOutcome {
         let mut last = SignOutcome::Rejected(RejectReason::EmptyBody);
         for option in WS_DS_OPTIONS {
@@ -167,6 +131,7 @@ impl HeadlessBackend {
         last
     }
 
+    #[cfg(feature = "legacy-im-fetch")]
     async fn attempt(&self, room_id: &str, sup_ws_ds_opt: u8) -> SignOutcome {
         let mut params = FetchParams::new(room_id);
         params.sup_ws_ds_opt = sup_ws_ds_opt;
@@ -203,6 +168,7 @@ impl HeadlessBackend {
     }
 }
 
+#[cfg(feature = "legacy-im-fetch")]
 async fn read_fetch_body(
     mut response: reqwest::Response,
     limit: usize,
@@ -256,14 +222,7 @@ impl HeadlessBackend {
     /// 2026-08-18: the socket accepts the rebuilt query and pushes frames, so the verifier is not
     /// byte-exact. That is what makes this shape safe to hand out.
     async fn direct_socket(&self, room_id: &str) -> SignOutcome {
-        let mut params = DirectSocketParams::new(room_id);
-        if let Some(webid) = self
-            .session
-            .get("tt_webid_v2")
-            .filter(|value| !value.is_empty())
-        {
-            params.device_id = webid.to_string();
-        }
+        let params = DirectSocketParams::with_device_id(room_id, self.device_id.clone());
         let unsigned = params.url(&self.preset);
 
         let signed = match self.signer.sign(&unsigned).await {
@@ -371,16 +330,18 @@ impl SignerBackend for HeadlessBackend {
     }
 }
 
-/// Default compatibility signing product. The current served player may use
-/// `frontierSign`/`X-Bogus`; callers can configure that product explicitly.
+/// Default signing product, from the served-player fixture: the player signs
+/// with `frontierSign` (`X-Bogus`). Callers needing the compatibility
+/// `registerWsSigner`/`X-Gnarly` profile pass it explicitly to the signer.
 /// Both profiles were verified against the same active room on 2026-10-25.
-pub const TRANSPORT_PRODUCT: SigningProduct = SigningProduct::WsDirect;
+pub const TRANSPORT_PRODUCT: SigningProduct = SigningProduct::FrontierSign;
 
 /// The socket path every signed result points at.
 pub const TRANSPORT_PATH: &str = WS_REUSE_PATH;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "legacy-im-fetch")]
     #[tokio::test]
     async fn initial_chunked_fetch_is_bounded() {
         use std::io::{Read, Write};
@@ -535,10 +496,55 @@ mod tests {
         assert_eq!(backend.identity().user_agent, preset().user_agent());
     }
 
-    /// Preserve the existing default while allowing the verified FrontierSign profile.
+    /// The default follows the served player (`frontierSign`); the verified
+    /// `registerWsSigner` profile stays available as an explicit override.
     #[test]
     fn the_transport_route_uses_the_socket_signing_product() {
-        assert_eq!(TRANSPORT_PRODUCT, SigningProduct::WsDirect);
+        assert_eq!(TRANSPORT_PRODUCT, SigningProduct::FrontierSign);
+    }
+
+    /// Every socket this backend signs carries the same `device_id`: minted
+    /// once (here, with no `tt_webid` in the jar) and reused, never re-minted
+    /// per reconnect.
+    #[tokio::test]
+    async fn device_id_is_stable_across_signed_sockets() {
+        use std::sync::Mutex as StdMutex;
+        struct RecordingSigner(std::sync::Arc<StdMutex<Vec<String>>>);
+        impl UrlSigner for RecordingSigner {
+            fn sign<'a>(&'a self, url: &'a str) -> SignFuture<'a> {
+                Box::pin(async move {
+                    self.0.lock().unwrap().push(url.to_string());
+                    Ok(format!("{url}&X-Bogus=fixture"))
+                })
+            }
+        }
+        let seen = std::sync::Arc::new(StdMutex::new(Vec::new()));
+        let backend = HeadlessBackend::new(
+            HeadlessConfig::new(preset(), CookieJar::parse("sessionid=fixture")),
+            Box::new(RecordingSigner(seen.clone())),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                backend
+                    .transport(TransportRequest::new("7300000000000000001"))
+                    .await,
+                SignOutcome::Ok(_)
+            ));
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let device_id = |url: &str| {
+            url.split("device_id=")
+                .nth(1)
+                .expect("device_id in signed url")
+                .split('&')
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(device_id(&seen[0]), device_id(&seen[1]));
+        assert_eq!(device_id(&seen[0]).len(), 19);
     }
 
     /// A client rebuilds its URL from `route_params`, so what goes in there has to survive that.

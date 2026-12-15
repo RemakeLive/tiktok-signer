@@ -21,6 +21,13 @@ export type EmoteChatEvent = {
       index?: number;
       emoteType?: number;
       packageId?: string;
+      uuid?: string;
+      auditStatus?: number;
+      emoteScene?: number;
+      imageHeight?: number;
+      imageWidth?: number;
+      imageUri?: string;
+      imageIsAnimated?: boolean;
     }>;
 };
 
@@ -127,6 +134,27 @@ export const EmoteChatEventSchema = {
               "packageId": {
                 "type": "string",
                 "description": "Original package identifier for creator-specific or custom emotes."
+              },
+              "uuid": {
+                "type": "string"
+              },
+              "auditStatus": {
+                "type": "integer"
+              },
+              "emoteScene": {
+                "type": "integer"
+              },
+              "imageHeight": {
+                "type": "integer"
+              },
+              "imageWidth": {
+                "type": "integer"
+              },
+              "imageUri": {
+                "type": "string"
+              },
+              "imageIsAnimated": {
+                "type": "boolean"
               }
             },
             "required": [

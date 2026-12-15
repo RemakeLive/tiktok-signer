@@ -5,7 +5,7 @@ version: v2
 clean: true
 
 inputs:
-  - directory: crates/ttl-live-proto/proto/v3
+  - directory: crates/ttl-live-proto/proto
 
 plugins:
   - local: protoc-gen-es

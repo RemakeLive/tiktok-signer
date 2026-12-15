@@ -88,3 +88,20 @@ function fakeResponse(status: number, setCookies: string[]): Response {
     arrayBuffer: async () => new ArrayBuffer(0),
   } as unknown as Response;
 }
+
+test('guest bootstrap only accepts an unexpired guest from a 200 response', async () => {
+  for (const response of [
+    fakeResponse(204, ['ttwid=guest']),
+    fakeResponse(200, ['ttwid=guest; Max-Age=0']),
+    fakeResponse(200, ['ttwid=guest', 'sessionid_ss=account']),
+  ]) {
+    await withFetch(response, async () => {
+      await assert.rejects(bootstrapGuestSession({ retries: 0 }), GuestSessionError);
+    });
+  }
+  const before = Date.now();
+  await withFetch(fakeResponse(200, ['ttwid=guest; Max-Age=60; Expires=Wed, 21 Oct 2015 07:28:00 GMT']), async () => {
+    const guest = await bootstrapGuestSession();
+    assert.ok(guest.expiresAt && guest.expiresAt >= before + 60_000);
+  });
+});

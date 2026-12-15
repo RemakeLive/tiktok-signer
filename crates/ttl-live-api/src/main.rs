@@ -104,7 +104,12 @@ async fn main() -> Result<()> {
         })
     };
 
-    let sessions = if configured_session.is_some() {
+    // A configured jar without account markers is a guest identity, not an account:
+    // only an authenticated jar is exempt from refresh.
+    let sessions = if configured_session
+        .as_ref()
+        .is_some_and(|jar| jar.is_authenticated())
+    {
         SessionManager::authenticated(session.clone(), signer_factory.clone())
     } else {
         let bootstrapper: GuestBootstrapper = {
@@ -177,7 +182,9 @@ fn load_session() -> Result<Option<CookieJar>> {
                 let jar = CookieJar::parse(raw.trim());
                 return validate_session(jar, &path.display().to_string()).map(Some);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::env::var_os("TTL_SESSION_FILE").is_none() => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -191,6 +198,10 @@ fn validate_session(jar: CookieJar, source: &str) -> Result<CookieJar> {
     if jar.iter().any(|(_, value)| value.is_empty()) {
         anyhow::bail!("{source} contains a cookie with an empty value");
     }
+    anyhow::ensure!(
+        jar.has_required_for_ws(),
+        "{source} requires a nonempty ttwid"
+    );
     Ok(jar)
 }
 

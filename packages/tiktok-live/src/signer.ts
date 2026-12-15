@@ -285,8 +285,13 @@ export class Signer {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new RangeError('timeoutMs must be a positive number');
     const source =
       bundleSource ??
-      (bundlePath ? await fs.promises.readFile(bundlePath, 'utf8') : await loadBundle({ url: bundleUrl }));
+      (bundlePath ? await fs.promises.readFile(bundlePath, 'utf8') : await loadBundle({ url: bundleUrl, expectedSha256: BUNDLE_SHA256 }));
 
+    // An explicitly injected in-memory source is a trusted custom engine fixture.
+    // Files and network responses must match the same reviewed release.
+    if (bundleSource === undefined && !matchesDigest(source, BUNDLE_SHA256)) {
+      throw new Error('signing bundle did not match its expected SHA-256');
+    }
     const started = startEngine(await engine(), timeoutMs);
     try {
       const options: { pinned: boolean; userAgent: string; cookie: string; xmst?: string } = {

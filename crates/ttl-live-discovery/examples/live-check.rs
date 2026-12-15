@@ -33,7 +33,7 @@ use ttl_sign_core::{
 use ttl_sign_embedded::{EmbeddedSigner, Profile};
 use ttl_sign_headless::{HeadlessBackend, HeadlessConfig, TRANSPORT_PRODUCT};
 
-fn session() -> CookieJar {
+fn session() -> Option<CookieJar> {
     let path = std::env::var_os("TTL_SESSION_FILE")
         .map(PathBuf::from)
         .or_else(|| {
@@ -42,9 +42,19 @@ fn session() -> CookieJar {
                 .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
             Some(base.join("ttl-signer").join("session"))
         });
-    path.and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|raw| CookieJar::parse(raw.trim()))
-        .unwrap_or_default()
+    match std::fs::read_to_string(path?) {
+        Ok(raw) => Some(CookieJar::parse(raw.trim())),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::env::var_os("TTL_SESSION_FILE").is_none() =>
+        {
+            None
+        }
+        Err(_) => {
+            eprintln!("could not read viewer session");
+            std::process::exit(2);
+        }
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -62,14 +72,32 @@ async fn main() {
         LocationPreset::us_east(),
         ScreenPreset::FHD,
     );
-    let jar = session();
-    let authenticated = jar.get("sessionid").is_some_and(|v| !v.is_empty());
+    let jar = match session() {
+        Some(jar) if jar.has_required_for_ws() => jar,
+        Some(_) => {
+            eprintln!("the supplied session requires a nonempty ttwid");
+            std::process::exit(2);
+        }
+        None if list_only => CookieJar::new(),
+        None => match ttl_live_discovery::identity::bootstrap_guest_identity(
+            &preset.user_agent(),
+            Duration::from_secs(15),
+        )
+        .await
+        {
+            Ok(guest) => guest.cookies,
+            Err(_) => {
+                eprintln!("guest bootstrap failed");
+                std::process::exit(1);
+            }
+        },
+    };
     println!(
         "session: {}",
-        if authenticated {
-            "account — transport available"
+        if jar.is_authenticated() {
+            "account marker present"
         } else {
-            "guest — discovery works; the socket needs an account"
+            "guest"
         }
     );
 
@@ -179,9 +207,8 @@ async fn connect_room(preset: &Preset, jar: &CookieJar, bundle: &str, room_id: &
     // for a request shape `im/fetch` would answer: it answers 200 with zero bytes because nothing
     // depends on its answer any more.
     println!("\n[4/5] building and signing the socket URL…");
-    if jar.get("sessionid").is_none_or(|value| value.is_empty()) {
-        println!("      skipped: the message socket refuses a jar-less handshake — measured as an");
-        println!("      immediate 1006, before a frame is exchanged. Store a session and re-run.");
+    if !jar.has_required_for_ws() {
+        eprintln!("skipped socket connection without a valid ttwid");
         return;
     }
     // Through the same backend the sign server uses, so this example exercises the production path

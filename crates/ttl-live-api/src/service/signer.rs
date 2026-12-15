@@ -5,7 +5,6 @@ use ttl_sign_core::{
 };
 
 use super::ServiceFuture;
-use crate::error::is_session_expired_refusal;
 use crate::identity::SessionManager;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -91,8 +90,7 @@ impl ConnectionSigner for BackendSigner {
     }
 }
 
-/// Session-aware signer facade. It delegates to the currently installed signer and refreshes a
-/// rejected guest identity once before retrying the same room.
+/// Resolve a single identity generation before signing.
 pub struct SessionedSigner {
     sessions: Arc<SessionManager>,
 }
@@ -109,21 +107,12 @@ impl ConnectionSigner for SessionedSigner {
         room_id: String,
     ) -> ServiceFuture<'_, Result<SignedConnection, SignFailure>> {
         Box::pin(async move {
-            let snapshot = self.sessions.snapshot();
-            let first = snapshot.signer.sign_room(room_id.clone()).await;
-            let retryable = matches!(
-                &first,
-                Err(SignFailure::Refused(message)) if is_session_expired_refusal(message)
-            );
-            if !retryable || !self.sessions.is_guest() {
-                return first;
-            }
-            match self.sessions.refresh_guest(snapshot.generation).await {
-                Ok(refreshed) if refreshed.generation != snapshot.generation => {
-                    refreshed.signer.sign_room(room_id).await
-                }
-                _ => first,
-            }
+            let snapshot = self
+                .sessions
+                .current()
+                .await
+                .map_err(|_| SignFailure::Unavailable("session renewal failed".into()))?;
+            snapshot.signer.sign_room(room_id).await
         })
     }
 
@@ -172,15 +161,19 @@ fn validate_signed_socket_url(url: &str, room_id: &str) -> Result<(), SignFailur
             "signer returned an unexpected WebSocket path".into(),
         ));
     }
-    let room_matches = query.split('&').any(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        key == "room_id" && value == room_id
+    let mut rooms = query
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("room_id="));
+    let mut signatures = query.split('&').filter_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        matches!(key, "X-Gnarly" | "X-Bogus").then_some(value)
     });
-    let has_signature = query.split('&').any(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        key == "X-Gnarly" && !value.is_empty()
-    });
-    if !room_matches || !has_signature {
+    if query.contains('#')
+        || query.contains(char::is_whitespace)
+        || rooms.next() != Some(room_id)
+        || rooms.next().is_some()
+        || !signatures.any(|value| !value.is_empty())
+    {
         return Err(SignFailure::Failed(
             "signer returned a descriptor missing its room or signature".into(),
         ));
@@ -228,6 +221,57 @@ mod tests {
         let signed = signer.sign_room("1".into()).await.unwrap();
         assert_eq!(signed.cookies, "ttwid=fixture");
         assert!(signed.url.contains("X-Gnarly"));
+    }
+
+    #[test]
+    fn ambiguous_or_misleading_ticket_fields_are_invalid() {
+        for query in [
+            "room_id=1&room_id=2&X-Bogus=x",
+            "room_id=1&X-Bogus= ",
+            "room_id=1&otherX-Gnarly=x",
+            "room_id=1#&X-Bogus=x",
+        ] {
+            let url = format!(
+                "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?{query}"
+            );
+            assert!(validate_signed_socket_url(&url, "1").is_err());
+        }
+    }
+
+    /// The served player signs with `frontierSign` (`X-Bogus`); the validator
+    /// must accept it alongside `X-Gnarly`, and reject empty signatures.
+    #[tokio::test]
+    async fn adapter_accepts_x_bogus_as_a_signed_outcome() {
+        for (signed_url, accepted) in [
+            (
+                "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=1&X-Bogus=abc",
+                true,
+            ),
+            (
+                "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=1&X-Bogus=",
+                false,
+            ),
+            (
+                "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=1",
+                false,
+            ),
+        ] {
+            let backend = MockBackend::new(ClientIdentity::new("fixture-agent")).with_response(
+                "1",
+                SignOutcome::Ok(SignedFetch {
+                    protobuf: vec![],
+                    cookies: CookieJar::parse("ttwid=fixture"),
+                    user_agent: "fixture-agent".into(),
+                    signed_url: signed_url.into(),
+                }),
+            );
+            let signer = BackendSigner::new(Arc::new(backend));
+            assert_eq!(
+                signer.sign_room("1".into()).await.is_ok(),
+                accepted,
+                "{signed_url}"
+            );
+        }
     }
 
     #[tokio::test]

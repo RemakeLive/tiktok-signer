@@ -1,7 +1,6 @@
 //! Bounded, wire-level canonical representation for schema-less methods.
 //!
-//! Some live methods have no descriptor in the pinned schema at all (for
-//! example `WebcastCommentTrayMessage` or `WebcastHostBoardMessage`). There is
+//! New live methods can arrive before a descriptor is available. There is
 //! no generated type and no field metadata for them, so this crate cannot
 //! invent semantic field names or meanings. What it *can* do, when the payload
 //! is syntactically valid protobuf, is preserve its structure: field numbers

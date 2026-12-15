@@ -2,7 +2,6 @@ use ttl_live_discovery::{DiscoveryClient, DiscoveryError};
 use ttl_sign_core::room::RoomLookup;
 
 use super::{RoomResolution, ServiceFuture};
-use crate::error::is_session_expired_refusal;
 use crate::identity::SessionManager;
 
 /// Discovery failures are reduced to transport-safe classes before reaching the HTTP layer.
@@ -61,42 +60,16 @@ impl SessionDiscoveryResolver {
         Self { base, sessions }
     }
 
-    fn client(&self) -> DiscoveryClient {
-        self.base
+    async fn client(&self) -> Result<DiscoveryClient, DiscoveryError> {
+        let snapshot = self
+            .sessions
+            .current()
+            .await
+            .map_err(|_| DiscoveryError::Transport("session renewal failed".into()))?;
+        Ok(self
+            .base
             .clone()
-            .with_session(self.sessions.cookie_header())
-    }
-
-    /// Run one discovery operation, and if TikTok refuses it with a verified session-expired
-    /// signal, refresh the guest identity once and retry a single time against the new
-    /// generation. This is the point where the cookie is actually evaluated upstream —
-    /// unlike local signing, which can never observe a session refusal.
-    async fn with_refresh_retry<T, E, F, Fut>(
-        &self,
-        refusal: impl Fn(&E) -> Option<&str>,
-        op: F,
-    ) -> Result<T, E>
-    where
-        F: Fn(DiscoveryClient) -> Fut,
-        Fut: std::future::Future<Output = Result<T, E>>,
-    {
-        let before = self.sessions.snapshot();
-        let first = op(self.client()).await;
-        let expired = first
-            .as_ref()
-            .err()
-            .and_then(refusal)
-            .map(is_session_expired_refusal)
-            .unwrap_or(false);
-        if !expired || !self.sessions.is_guest() {
-            return first;
-        }
-        match self.sessions.spawn_refresh_guest(before.generation).await {
-            Ok(Ok(refreshed)) if refreshed.generation != before.generation => {
-                op(self.client()).await
-            }
-            _ => first,
-        }
+            .with_session(snapshot.cookies.to_cookie_string()))
     }
 }
 
@@ -105,19 +78,7 @@ impl SnapshotProvider for SessionDiscoveryResolver {
         &self,
         room_id: String,
     ) -> ServiceFuture<'_, Result<ttl_sign_core::room::RoomInfo, DiscoveryError>> {
-        Box::pin(async move {
-            self.with_refresh_retry(
-                |error| match error {
-                    DiscoveryError::Refused(message) => Some(message.as_str()),
-                    _ => None,
-                },
-                move |client| {
-                    let room_id = room_id.clone();
-                    async move { client.room_info(&room_id).await }
-                },
-            )
-            .await
-        })
+        Box::pin(async move { self.client().await?.room_info(&room_id).await })
     }
 
     fn gift_list(
@@ -126,17 +87,11 @@ impl SnapshotProvider for SessionDiscoveryResolver {
     ) -> ServiceFuture<'_, Result<std::sync::Arc<Vec<ttl_sign_core::room::Gift>>, DiscoveryError>>
     {
         Box::pin(async move {
-            self.with_refresh_retry(
-                |error| match error {
-                    DiscoveryError::Refused(message) => Some(message.as_str()),
-                    _ => None,
-                },
-                move |client| {
-                    let room_id = room_id.clone();
-                    async move { client.gift_list(&room_id).await.map(std::sync::Arc::new) }
-                },
-            )
-            .await
+            self.client()
+                .await?
+                .gift_list(&room_id)
+                .await
+                .map(std::sync::Arc::new)
         })
     }
 }
@@ -147,20 +102,11 @@ impl RoomResolver for SessionDiscoveryResolver {
         unique_id: String,
     ) -> ServiceFuture<'_, Result<RoomResolution, ResolveFailure>> {
         Box::pin(async move {
-            self.with_refresh_retry(
-                |error| match error {
-                    ResolveFailure::Refused(message) => Some(message.as_str()),
-                    _ => None,
-                },
-                move |client| {
-                    let unique_id = unique_id.clone();
-                    async move {
-                        let result = client.room_lookup(&unique_id).await;
-                        classify(&unique_id, result)
-                    }
-                },
-            )
-            .await
+            let client = self
+                .client()
+                .await
+                .map_err(|_| ResolveFailure::Transport("session renewal failed".into()))?;
+            classify(&unique_id, client.room_lookup(&unique_id).await)
         })
     }
 }
@@ -368,7 +314,7 @@ mod session_refresh_tests {
     }
 
     #[tokio::test]
-    async fn session_refusal_at_discovery_refreshes_once_and_retries_with_new_cookie() {
+    async fn discovery_renews_expired_guest_before_first_request() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let bootstraps = Arc::new(AtomicUsize::new(0));
         let bootstrapper: GuestBootstrapper = {
@@ -390,6 +336,7 @@ mod session_refresh_tests {
             Arc::new(|_| Ok(Arc::new(NoopSigner) as Arc<dyn ConnectionSigner>));
         let mut initial = CookieJar::new();
         initial.set("ttwid", "stale");
+        initial.set_ttwid_expiry(std::time::UNIX_EPOCH);
         let sessions = Arc::new(SessionManager::guest(initial, bootstrapper, factory).unwrap());
         let preset = Preset::new(
             DevicePreset::chrome_linux(),
@@ -399,35 +346,11 @@ mod session_refresh_tests {
         let base = DiscoveryClient::new(&preset).unwrap();
         let resolver = SessionDiscoveryResolver::new(base, sessions.clone());
 
-        let calls = AtomicUsize::new(0);
         let before = sessions.snapshot().generation;
-        let result: Result<String, ResolveFailure> = resolver
-            .with_refresh_retry(
-                |error| match error {
-                    ResolveFailure::Refused(message) => Some(message.as_str()),
-                    _ => None,
-                },
-                |client| {
-                    let seen_cookie = client.session_cookie().to_owned();
-                    let call = calls.fetch_add(1, Ordering::SeqCst);
-                    async move {
-                        if call == 0 {
-                            Err(ResolveFailure::Refused(
-                                "status_code=20003: login required".into(),
-                            ))
-                        } else {
-                            Ok(seen_cookie)
-                        }
-                    }
-                },
-            )
-            .await;
-
-        let cookie = result.expect("retry succeeds");
-        assert!(
-            cookie.contains("fresh"),
-            "retry must present refreshed cookie, got: {cookie}"
-        );
+        for _ in 0..2 {
+            let client = resolver.client().await.unwrap();
+            assert_eq!(client.session_cookie(), "ttwid=fresh");
+        }
         assert_eq!(bootstraps.load(Ordering::SeqCst), 1);
         assert!(sessions.snapshot().generation > before);
     }

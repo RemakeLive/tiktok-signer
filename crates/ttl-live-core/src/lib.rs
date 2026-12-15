@@ -5,12 +5,51 @@ mod buffered;
 pub use buffered::run_buffered;
 use ttl_live_events::EventBatch;
 use ttl_live_ws::{ConnectConfig, LiveConnection, ReconnectPolicy};
-use ttl_sign_core::{CookieJar, Preset};
+use ttl_sign_core::{CookieJar, DirectSocketParams, Preset};
 
-pub type SignFuture<'a> = Pin<Box<dyn Future<Output = Result<String, ()>> + Send + 'a>>;
+/// Why signing failed, without leaking engine internals to the loop.
+///
+/// `AuthExpired` is the one distinction the reconnect policy acts on: the
+/// signer or cookie deadline established the current identity dead, so a guest
+/// identity may be refreshed once. Everything else is terminal as before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignError {
+    /// The identity behind this signature is expired or rejected as such.
+    AuthExpired,
+    /// Any other signing failure, with its (already redacted) message.
+    Other(String),
+}
+
+pub type SignFuture<'a> = Pin<Box<dyn Future<Output = Result<String, SignError>> + Send + 'a>>;
+
+/// A replacement identity handed back by a refresh hook: the jar to open with
+/// and, when the mint produced one, its stable `device_id`.
+#[derive(Clone, Debug)]
+pub struct RefreshedIdentity {
+    pub cookies: CookieJar,
+    pub device_id: Option<String>,
+}
+
+pub type RefreshFuture<'a> = Pin<Box<dyn Future<Output = Option<RefreshedIdentity>> + Send + 'a>>;
+
 /// A warm signer handle; implementations own their engine and redact failures.
 pub trait SocketSigner {
     fn sign<'a>(&'a self, url: &'a str) -> SignFuture<'a>;
+    /// Whether this signer speaks for a refreshable guest identity.
+    ///
+    /// Defaults to `false` (authenticated, terminal on expiry) so existing
+    /// implementors keep their behaviour until they wire a real refresh.
+    fn is_guest(&self) -> bool {
+        false
+    }
+    /// Mint a fresh guest identity, when the signer owns one.
+    ///
+    /// The default is a no-op (`None`): expiry stays terminal. Implementors
+    /// with a bootstrap path override this plus [`SocketSigner::is_guest`];
+    /// the run loop calls it at most once per identity generation.
+    fn refresh_identity<'a>(&'a self) -> RefreshFuture<'a> {
+        Box::pin(async { None })
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -52,6 +91,72 @@ pub async fn cancelled(stop: &mut watch::Receiver<bool>) {
         }
     }
 }
+/// The `device_id` for one identity generation, resolved once.
+///
+/// This is the same extraction guest bootstrap performs (`tt_webid_v2`, then
+/// `tt_webid`): the `device_id` discovery mints travels inside the jar, so a
+/// caller that bootstraps via `GuestIdentity` feeds it to the loop simply by
+/// passing its cookies. With neither cookie present, mint one random id —
+/// once per generation, never per reconnect.
+fn device_id_for(cookies: &CookieJar) -> String {
+    cookies
+        .get("tt_webid_v2")
+        .filter(|value| !value.is_empty())
+        .or_else(|| cookies.get("tt_webid").filter(|value| !value.is_empty()))
+        .map(str::to_owned)
+        .unwrap_or_else(ttl_sign_core::params::random_device_id)
+}
+
+fn socket_params(room: &str, device_id: &str) -> DirectSocketParams {
+    DirectSocketParams::with_device_id(room, device_id)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefreshOutcome {
+    /// A fresh identity was adopted; retry without spending retry budget.
+    Refreshed,
+    /// Authenticated signer, hook unavailable, or already refreshed once.
+    Unavailable,
+    /// Cancellation arrived while refreshing.
+    Stopped,
+}
+
+/// Refresh-once gate for explicit expiry signals, at most
+/// one hook call per identity generation (reset on the next successful open),
+/// and only for a signer that declares itself a guest.
+async fn try_refresh(
+    signer: &impl SocketSigner,
+    already_refreshed: bool,
+    cookies: &mut CookieJar,
+    device_id: &mut String,
+    params: &mut DirectSocketParams,
+    room: &str,
+    stop: &mut watch::Receiver<bool>,
+) -> RefreshOutcome {
+    if already_refreshed || cookies.is_authenticated() || !signer.is_guest() {
+        return RefreshOutcome::Unavailable;
+    }
+    let refreshed = tokio::select! {
+        biased;
+        _ = cancelled(stop) => return RefreshOutcome::Stopped,
+        fresh = signer.refresh_identity() => fresh,
+    };
+    let Some(fresh) = refreshed else {
+        return RefreshOutcome::Unavailable;
+    };
+    if !fresh.cookies.has_required_for_ws() || fresh.cookies.is_authenticated() {
+        return RefreshOutcome::Unavailable;
+    }
+    let fresh_device_id = fresh
+        .device_id
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| device_id_for(&fresh.cookies));
+    *cookies = fresh.cookies;
+    *device_id = fresh_device_id;
+    *params = socket_params(room, device_id);
+    RefreshOutcome::Refreshed
+}
+
 /// Run one stream. The caller owns its thread/runtime. `max_retries` excludes
 /// the initial connection; a connected socket resets the failure budget.
 pub async fn run(
@@ -68,6 +173,13 @@ pub async fn run(
     let config = ConnectConfig::default();
     let mut failures = 0u32;
     let mut reconnecting = false;
+    // One identity generation for this run: params (hence `device_id`) are
+    // built once here and rebuilt only when a refresh adopts a new identity.
+    // A signature is still minted per attempt — only the device rotates never.
+    let mut current_cookies = cookies.clone();
+    let mut device_id = device_id_for(&current_cookies);
+    let mut params = socket_params(room, &device_id);
+    let mut refreshed_this_generation = false;
     loop {
         if *stop.borrow() {
             break;
@@ -80,23 +192,63 @@ pub async fn run(
             },
             "opening LIVE stream",
         );
-        let url = ttl_sign_core::DirectSocketParams::new(room).url(preset);
-        let signed = tokio::select! {
-            biased;
-            _ = cancelled(&mut stop) => break,
-            result = tokio::time::timeout(Duration::from_secs(15), signer.sign(&url)) => match result {
+        let signed = {
+            let sign_url = params.url(preset);
+            let sign_outcome = if current_cookies.ttwid_expired() {
+                Ok(Err(SignError::AuthExpired))
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = cancelled(&mut stop) => break,
+                    result = tokio::time::timeout(Duration::from_secs(15), signer.sign(&sign_url)) => result
+                }
+            };
+            match sign_outcome {
                 Ok(Ok(url)) => url,
-                _ => { sink.on_error(Error::Signer,false); sink.on_state(State::Error,"signing failed"); break; }
+                Ok(Err(SignError::AuthExpired)) => {
+                    match try_refresh(
+                        signer,
+                        refreshed_this_generation,
+                        &mut current_cookies,
+                        &mut device_id,
+                        &mut params,
+                        room,
+                        &mut stop,
+                    )
+                    .await
+                    {
+                        // Retry from the top with the fresh identity; the
+                        // failure budget below is not spent on expiry.
+                        RefreshOutcome::Refreshed => {
+                            refreshed_this_generation = true;
+                            continue;
+                        }
+                        RefreshOutcome::Stopped => break,
+                        RefreshOutcome::Unavailable => {
+                            sink.on_error(Error::Auth(0), false);
+                            sink.on_state(State::Error, "authentication expired");
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    sink.on_error(Error::Signer, false);
+                    sink.on_state(State::Error, "signing failed");
+                    break;
+                }
             }
         };
         let opened = tokio::select! {
             biased;
             _ = cancelled(&mut stop) => break,
-            result = tokio::time::timeout(Duration::from_secs(15), LiveConnection::open_uri(&signed,cookies,&user_agent,"",&config)) => result
+            result = tokio::time::timeout(Duration::from_secs(15), LiveConnection::open_uri(&signed,&current_cookies,&user_agent,"",&config)) => result
         };
         match opened {
             Ok(Ok(mut connection)) => {
                 failures = 0;
+                // A successful open starts a new identity generation: the
+                // next expiry may refresh once more.
+                refreshed_this_generation = false;
                 sink.on_state(State::Connected, "LIVE stream open");
                 loop {
                     let message = tokio::select! {
@@ -143,6 +295,11 @@ pub async fn run(
                 sink.on_state(State::Error, "handshake refused");
                 break;
             }
+            Ok(Err(ttl_live_ws::WsError::HttpStatus(429))) => {
+                sink.on_error(Error::SocketStatus(429), false);
+                sink.on_state(State::Error, "rate limited");
+                break;
+            }
             Ok(Err(ttl_live_ws::WsError::HttpStatus(status))) => {
                 sink.on_error(Error::SocketStatus(status), failures < max_retries)
             }
@@ -159,4 +316,212 @@ pub async fn run(
         tokio::select! { biased; _ = cancelled(&mut stop) => break, _ = tokio::time::sleep(policy.backoff(failures)) => () }
     }
     sink.on_state(State::Disconnected, "stream stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+    use tokio::time::timeout;
+    use ttl_sign_core::{DevicePreset, LocationPreset, ScreenPreset};
+
+    fn preset() -> Preset {
+        Preset::new(
+            DevicePreset::chrome_linux(),
+            LocationPreset::us_east(),
+            ScreenPreset::FHD,
+        )
+    }
+
+    #[test]
+    fn device_id_comes_from_the_jar_once_per_generation() {
+        assert_eq!(
+            device_id_for(&CookieJar::parse("ttwid=x; tt_webid_v2=111; tt_webid=222")),
+            "111"
+        );
+        assert_eq!(
+            device_id_for(&CookieJar::parse("ttwid=x; tt_webid=222")),
+            "222"
+        );
+        assert_eq!(
+            device_id_for(&CookieJar::parse("ttwid=x; tt_webid_v2=; tt_webid=222")),
+            "222"
+        );
+        let minted = device_id_for(&CookieJar::parse("ttwid=x"));
+        assert_eq!(minted.len(), 19);
+        assert!(minted.chars().all(|c| c.is_ascii_digit()));
+        // Params rebuilt from one generation keep the same device on the wire.
+        let first = socket_params("42", "111");
+        let second = socket_params("42", "111");
+        assert_eq!(first.url(&preset()), second.url(&preset()));
+        assert!(first.url(&preset()).contains("device_id=111"));
+    }
+
+    struct CountingSigner {
+        guest: bool,
+        sign_calls: Arc<AtomicUsize>,
+        refresh_calls: Arc<AtomicUsize>,
+        fail_first_sign: bool,
+        then_url: String,
+    }
+
+    impl SocketSigner for CountingSigner {
+        fn sign<'a>(&'a self, _: &'a str) -> SignFuture<'a> {
+            let call = self.sign_calls.fetch_add(1, Ordering::SeqCst);
+            let url = self.then_url.clone();
+            let fail = self.fail_first_sign;
+            Box::pin(async move {
+                if fail && call == 0 {
+                    Err(SignError::AuthExpired)
+                } else {
+                    Ok(url)
+                }
+            })
+        }
+        fn is_guest(&self) -> bool {
+            self.guest
+        }
+        fn refresh_identity<'a>(&'a self) -> RefreshFuture<'a> {
+            self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Some(RefreshedIdentity {
+                    cookies: CookieJar::parse("ttwid=fresh"),
+                    device_id: Some("7300000000000000001".into()),
+                })
+            })
+        }
+    }
+
+    fn counting_signer(guest: bool, fail_first_sign: bool, then_url: &str) -> CountingSigner {
+        CountingSigner {
+            guest,
+            sign_calls: Arc::new(AtomicUsize::new(0)),
+            refresh_calls: Arc::new(AtomicUsize::new(0)),
+            fail_first_sign,
+            then_url: then_url.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_runs_once_per_generation_and_only_for_guests() {
+        let (_stop_tx, mut stop) = watch::channel(false);
+        let signer = counting_signer(true, false, "ws://127.0.0.1:1/?room_id=1");
+        let mut cookies = CookieJar::parse("ttwid=stale");
+        let mut device_id = "111".to_string();
+        let mut params = socket_params("1", &device_id);
+
+        let outcome = try_refresh(
+            &signer,
+            false,
+            &mut cookies,
+            &mut device_id,
+            &mut params,
+            "1",
+            &mut stop,
+        )
+        .await;
+        assert_eq!(outcome, RefreshOutcome::Refreshed);
+        assert_eq!(cookies.get("ttwid"), Some("fresh"));
+        assert_eq!(device_id, "7300000000000000001");
+        assert!(params
+            .url(&preset())
+            .contains("device_id=7300000000000000001"));
+
+        // Second expiry in the same generation: hook is not called again.
+        let outcome = try_refresh(
+            &signer,
+            true,
+            &mut cookies,
+            &mut device_id,
+            &mut params,
+            "1",
+            &mut stop,
+        )
+        .await;
+        assert_eq!(outcome, RefreshOutcome::Unavailable);
+        assert_eq!(signer.refresh_calls.load(Ordering::SeqCst), 1);
+
+        // Authenticated signer: never refreshed, hook untouched.
+        let authed = counting_signer(false, false, "ws://127.0.0.1:1/?room_id=1");
+        let outcome = try_refresh(
+            &authed,
+            false,
+            &mut cookies,
+            &mut device_id,
+            &mut params,
+            "1",
+            &mut stop,
+        )
+        .await;
+        assert_eq!(outcome, RefreshOutcome::Unavailable);
+        assert_eq!(authed.refresh_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        errors: Arc<Mutex<Vec<Error>>>,
+    }
+    impl LiveSink for RecordingSink {
+        fn on_state(&self, _: State, _: &str) {}
+        fn on_error(&self, error: Error, _: bool) {
+            self.errors.lock().unwrap().push(error);
+        }
+        fn on_batch(&self, _: ttl_live_events::EventBatch) {}
+    }
+
+    /// Guest signer expiry refreshes exactly once, then the loop retries with
+    /// the fresh identity (here: a dead port, so the run ends on socket error
+    /// with the retry budget untouched by the refresh).
+    #[tokio::test]
+    async fn guest_signer_expiry_refreshes_once_then_retries() {
+        let signer = counting_signer(true, true, "ws://127.0.0.1:1/?room_id=1");
+        let sink = RecordingSink::default();
+        let (_stop, rx) = watch::channel(false);
+        timeout(
+            Duration::from_secs(5),
+            run(
+                &signer,
+                &CookieJar::parse("ttwid=stale"),
+                &preset(),
+                "1",
+                0,
+                &sink,
+                rx,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(signer.refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(signer.sign_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*sink.errors.lock().unwrap(), vec![Error::Socket]);
+    }
+
+    /// An authenticated signer that reports expiry is terminal auth, with no
+    /// refresh attempt at all.
+    #[tokio::test]
+    async fn authenticated_signer_expiry_is_terminal_auth() {
+        let signer = counting_signer(false, true, "ws://127.0.0.1:1/?room_id=1");
+        let sink = RecordingSink::default();
+        let (_stop, rx) = watch::channel(false);
+        timeout(
+            Duration::from_secs(5),
+            run(
+                &signer,
+                &CookieJar::parse("sessionid=account; ttwid=stale"),
+                &preset(),
+                "1",
+                5,
+                &sink,
+                rx,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(signer.refresh_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(signer.sign_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*sink.errors.lock().unwrap(), vec![Error::Auth(0)]);
+    }
 }

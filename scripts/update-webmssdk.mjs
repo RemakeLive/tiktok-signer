@@ -4,6 +4,7 @@
 // The script prints hashes and entry-point metadata only; it never prints bundle source,
 // signed URLs, cookies, or signature values.
 
+import { preparePins } from './webmssdk-pins.mjs';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -14,7 +15,7 @@ const MAX_BUNDLE_BYTES = 8 * 1024 * 1024;
 const usage = `usage: node scripts/update-webmssdk.mjs [--version ${DEFAULT_VERSION}] [--url URL] [--output webmssdk.js] [--write] [--expected-sha256 HEX]
 
 Without --write the script only downloads and validates the candidate. With --write it atomically
-writes the bundle, updates packages/cloudflare-signer/src/signer.ts, and writes a minimal research
+writes the bundle, updates the Worker, Node, Rust, Java and Android runtime pins, and writes a minimal research
 identity fixture for the validated bundle.`;
 
 const args = parseArgs(process.argv.slice(2));
@@ -57,11 +58,17 @@ const report = {
 console.log(JSON.stringify(report, null, 2));
 
 if (args.write) {
+  const pins = await preparePins(url, sha256, version);
   await mkdir(path.dirname(output), { recursive: true });
   const temporary = `${output}.tmp-${process.pid}`;
   await writeFile(temporary, bytes);
   await rename(temporary, output);
-  await updateSignerPin(url, sha256);
+  for (const { file, updated, changed } of pins) {
+    if (!changed) continue;
+    const staged = file + '.tmp-' + process.pid;
+    await writeFile(staged, updated);
+    await rename(staged, file);
+  }
   await writeIdentityFixture(version, url, bytes, inspection);
   console.log('updated signer pin, bundle file, and research identity fixture');
 }
@@ -112,20 +119,6 @@ function inspectBundle(bytes, text) {
       exported_entry_points: exportedEntryPoints,
     },
   };
-}
-
-async function updateSignerPin(url, sha256) {
-  const signerPath = path.resolve('packages/cloudflare-signer/src/signer.ts');
-  const source = await readFile(signerPath, 'utf8');
-  const urlPattern = /export const BUNDLE_URL =\n\s*'[^']+';/;
-  const shaPattern = /export const BUNDLE_SHA256 = '[^']+';/;
-  if (!urlPattern.test(source) || !shaPattern.test(source)) {
-    throw new Error('could not locate BUNDLE_URL/BUNDLE_SHA256 pins in cloudflare signer');
-  }
-  const updated = source
-    .replace(urlPattern, `export const BUNDLE_URL =\n  '${url}';`)
-    .replace(shaPattern, `export const BUNDLE_SHA256 = '${sha256}';`);
-  await writeFile(signerPath, updated);
 }
 
 async function writeIdentityFixture(version, url, bytes, inspection) {

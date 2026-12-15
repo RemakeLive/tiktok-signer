@@ -27,9 +27,10 @@ const DEVICE_ID: &str = "1234567890123456789";
 const ROOM_ID: &str = "7300000000000000001";
 
 fn bundle_path() -> Option<PathBuf> {
-    let path = std::env::var("TTL_BUNDLE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp/webmssdk.js"));
+    if let Some(path) = std::env::var_os("TTL_BUNDLE") {
+        return Some(path.into());
+    }
+    let path = PathBuf::from("/tmp/webmssdk.js");
     path.is_file().then_some(path)
 }
 
@@ -64,7 +65,9 @@ fn pinned_ws_matches_the_recorded_v8_signature_byte_for_byte() {
     };
     let bundle_source = std::fs::read_to_string(&bundle).expect("read the bundle");
     let recorded = recorded();
-    if sha256_hex(bundle_source.as_bytes()) != recorded["bundle_sha256"] {
+    if std::env::var_os("TTL_BUNDLE").is_none()
+        && sha256_hex(bundle_source.as_bytes()) != recorded["bundle_sha256"]
+    {
         eprintln!("skipping: the bundle is not the one the signature was recorded from");
         return;
     }

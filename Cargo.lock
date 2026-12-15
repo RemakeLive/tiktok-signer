@@ -2254,6 +2254,7 @@ dependencies = [
 name = "ttl-live-discovery"
 version = "0.1.0"
 dependencies = [
+ "httpdate",
  "reqwest",
  "serde_json",
  "thiserror",
@@ -2346,6 +2347,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "ttl-live-discovery",
+ "ttl-sign-core",
 ]
 
 [[package]]

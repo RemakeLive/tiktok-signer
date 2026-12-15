@@ -125,3 +125,34 @@ test('prototype property names are unknown methods and preserve their exact payl
     if (event.type === 'unknown') { assert.equal(event.method, method); assert.equal(event.payload, payload); }
   }
 });
+
+import { validateJson } from '../dist/json-validation.js';
+import { GiftEventSchema } from '../dist/gen/json/public/gift-event.js';
+
+test('gift effects keep large IDs, bounded lists and valid resource URLs', () => {
+  const gift = create(WebcastGiftMessageSchema, {
+    giftId: 123n, colorId: 2n,
+    gift: { primaryEffectId: 12n, colorInfos: [{ colorId: 2n, colorEffectId: USER_ID }] },
+    trayDisplayText: { pieces: [{ stringValue: 'hello' }, { stringValue: '!' }] },
+    trayInfo: { trayDynamicImg: { urlList: ['file:///tmp/test', 'https://example.org/tray'] } },
+    asset: {
+      resourceUrl: { urlList: ['https://u:p@example.org/path'] },
+      md5: 'invalid', size: USER_ID,
+      videoResourceList: Array.from({ length: 10 }, () => ({ videoTypeName: 'example' })),
+    },
+    assetBundle: { prefabBundle: { prefabEffectIds: Array(40).fill(USER_ID) } },
+    giftEffect: {},
+  });
+  const event = decodeEvent(METHOD.gift, toBinary(WebcastGiftMessageSchema, gift));
+  if (event.type !== EVENT.gift) assert.fail('gift decode failed');
+  assert.equal(event.colorEffectId, String(USER_ID));
+  assert.equal(event.trayDisplayText, 'hello!');
+  assert.equal(event.tray?.trayDynamicImgUrl, 'https://example.org/tray');
+  assert.equal(Object.hasOwn(event.giftAsset!, 'md5'), false);
+  assert.equal(Object.hasOwn(event.giftAsset!, 'resourceUrl'), false);
+  assert.equal(event.giftAsset?.size, String(USER_ID));
+  assert.equal(event.giftAsset?.videoResources?.length, 8);
+  assert.equal(event.assetBundle?.prefabEffectIds?.length, 32);
+  assert.equal(event.assetBundle?.prefabEffectIdCount, 40);
+  assert.equal(validateJson(event, GiftEventSchema, 'gift'), event);
+});

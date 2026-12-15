@@ -20,7 +20,10 @@ async fn a_warm_signer_keeps_signing() {
         return;
     };
 
-    let signer = EmbeddedSigner::new(source, Profile::default()).expect("prepare");
+    // Explicit WsDirect: this test guards the one-shot `registerWsSigner`
+    // regression specifically, so it must not follow the FrontierSign default.
+    let signer = EmbeddedSigner::with_product(source, Profile::default(), SigningProduct::WsDirect)
+        .expect("prepare");
 
     let mut seen = std::collections::HashSet::new();
     for attempt in 1..=25 {

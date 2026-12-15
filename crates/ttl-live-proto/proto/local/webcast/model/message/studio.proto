@@ -1,0 +1,285 @@
+syntax = "proto3";
+
+package webcast.model.message;
+
+import "webcast/message_proto.proto";
+import "webcast/model/base/messages.proto";
+import "webcast/model/base/user_2.proto";
+import "webcast/model/color_group.proto";
+import "webcast/model/message/common.proto";
+import "webcast/model/message/messages.proto";
+import "webcast/shared/message.proto";
+
+// Selected field layouts from Studio 1.42.0 binary readers in 76932.5faa7c4d.
+// FansEvent uses 75525.0f7add0b, GameGuess view models use 1917.22c1beb5.
+// Unverified enum values stay signed numbers. Omitted tags remain in the envelope.
+message WebcastCommentTrayMessage {
+  shared.message.CommonMessageData common = 1;
+  string content = 2;
+  int64 content_type = 3;
+  int64 count = 4;
+  int64 chat_time = 5;
+  int64 tray_id = 6;
+}
+
+message GameServerFeature {
+  int32 id = 1;
+  string value = 2;
+  map<string, string> value_map = 3;
+}
+
+message WebcastGameServerFeatureMessage {
+  shared.message.CommonMessageData common = 1;
+  repeated GameServerFeature all_features = 2;
+}
+
+message UpdateShareRevenueContent {
+  int64 value = 1;
+  int64 version = 2;
+}
+
+message UpdateShareRevenueStructContent {
+  int64 version = 1;
+  int64 share_revenue_value = 2;
+  int64 share_revenue_ratio = 3;
+}
+
+message WebcastUpdateShareRevenueNoticeMessage {
+  shared.message.CommonMessageData common = 1;
+  int64 room_id = 2;
+  UpdateShareRevenueContent update_share_revenue_content = 3;
+  UpdateShareRevenueStructContent update_share_revenue_struct_content = 4;
+}
+
+message WebcastPrivilegeAdvanceMessage {
+  shared.message.CommonMessageData common = 1;
+  WebcastRoomNotifyMessage notify = 2;
+  string scene = 3;
+  .webcast.message.proto.DisplayControl control = 4;
+  base.ImageModel left_icon = 5;
+  base.ImageModel right_icon = 6;
+  base.ImageModel background = 7;
+  string sub_type = 8;
+}
+
+message MultiLangContent {
+  string language = 1;
+  string content = 2;
+}
+
+message WebcastAISummaryMessage {
+  shared.message.CommonMessageData common = 1;
+  string scene = 2;
+  bool show_at_first = 3;
+  base.ImageModel icon = 4;
+  common.Text title = 5;
+  repeated MultiLangContent multi_lang_summary_list = 6;
+  string click_title_scheme_link = 7;
+  string click_content_scheme_link = 8;
+  string long_press_area_scheme_link = 9;
+  PublicAreaMessageCommon public_area_message_common = 10;
+  bool require_stay = 11;
+  int64 stay_duration_ms = 12;
+}
+
+message HostBoard {
+  string biz_type = 1;
+  string sub_biz_type = 2;
+  string board_id = 3;
+  string template_id = 4;
+  string biz_template_id = 5;
+  int32 priority = 6;
+  bytes params_data = 10;
+  bool non_clippable = 11;
+  bool non_foldable = 12;
+  bool non_deletable = 13;
+}
+
+message BoardDisplayPosition {
+  int64 margin_top = 1;
+  int32 alignment = 2;
+}
+
+message MultiHostBoard {
+  repeated HostBoard host_board_list = 1;
+  bool foldable = 2;
+  BoardDisplayPosition position = 3;
+  string cur_board_id = 4;
+  int32 board_style = 5;
+  int64 version = 6;
+}
+
+message WebcastHostBoardMessage {
+  shared.message.CommonMessageData common = 1;
+  MultiHostBoard board = 2;
+}
+
+message HotRoomData {
+  message HotRoomState {
+    int32 reason = 1;
+    uint64 enter_ts = 2;
+  }
+  string business = 1;
+  int64 room_id = 2;
+  bool is_hot = 3;
+  int32 action = 4;
+  int32 reason = 5;
+  uint64 timestamp = 6;
+  repeated HotRoomState hot_room_state = 7;
+}
+
+message WebcastHotRoomMessage {
+  shared.message.CommonMessageData common = 1;
+  HotRoomData data = 2;
+}
+
+message StreamStatusChangeInfo {
+  int64 stream_id = 1;
+  int32 pre_status = 2;
+  int32 cur_status = 3;
+  int64 change_timestamp = 4;
+}
+
+message WebcastStreamStatusMessage {
+  shared.message.CommonMessageData common = 1;
+  repeated StreamStatusChangeInfo streams = 2;
+}
+
+message WebcastGiftGalleryMessage {
+  message GiftInfo {
+    int64 lighted_up_gift_id = 1;
+    bool high_value = 2;
+    Gift gift = 3;
+    string unlighted_gift_icon = 4;
+  }
+  shared.message.CommonMessageData common = 1;
+  GiftInfo gift_info = 2;
+  base.user.User user = 3;
+  base.user.User to_user = 4;
+  int32 msg_type = 5;
+  bool all_sponsored = 21;
+  GiftIMPriority priority = 51;
+  string log_id = 52;
+  PublicAreaMessageCommon public_area_msg_common = 53;
+}
+
+message FansLevelInfo {
+  int64 user_id = 1;
+  int64 anchor_id = 2;
+  int64 score = 3;
+  int64 level = 4;
+  bool is_sleeping = 5;
+  int64 time_to_sleep = 6;
+  int32 join_status = 9;
+  bool is_super_fan = 10;
+}
+
+message FansLevelUpgradeInfo {
+  int64 user_id = 1;
+  int64 anchor_id = 2;
+  int64 level = 3;
+  int64 level_upgrade_expired_time = 4;
+}
+
+message WebcastFansEventMessage {
+  shared.message.CommonMessageData common = 1;
+  base.user.User user = 2;
+  int32 event_type = 11;
+  FansLevelInfo fans_level_info = 12;
+  FansLevelUpgradeInfo fans_level_upgrade_info = 13;
+}
+
+message AnchorToolModification {
+  int64 room_id = 1;
+  int64 user_id = 2;
+  int64 effect_id = 3;
+  string name = 4;
+  string resource_id = 5;
+  int32 modification_type = 6;
+  int64 role = 7;
+  int32 msg_type = 8;
+  int64 sub_type = 9;
+  int64 start_time = 10;
+  int64 end_time = 11;
+  int64 duration = 12;
+  string tab = 21;
+  int64 mode = 22;
+  int64 from = 23;
+  double value = 24;
+  string url = 25;
+  string scene = 26;
+  int64 status = 27;
+  string content = 28;
+}
+
+message WebcastAnchorToolModificationMessage {
+  shared.message.CommonMessageData common = 1;
+  AnchorToolModification modification = 2;
+}
+
+message GuessText {
+  string key = 1;
+  string desc = 2;
+  int64 type = 3;
+  common.Text display_text = 4;
+  map<string, string> starling_params = 5;
+}
+
+message GuessPinCardView {
+  int64 duration = 1;
+  string end_timestamp_str = 2;
+  int64 min_duration_time = 3;
+  string version_code_str = 4;
+  GuessText guess_title = 5;
+  string round_id_str = 6;
+  int32 pin_card_type = 7;
+  bool is_auto_pin = 8;
+}
+
+message WebcastGameGuessPinCardMessage {
+  shared.message.CommonMessageData common = 1;
+  GuessPinCardView view = 2;
+}
+
+message WebcastGameGuessToastMessage {
+  shared.message.CommonMessageData common = 1;
+  string round_id_str = 2;
+  bool show_type = 3;
+  string show_option_idx_str = 4;
+  string title_starling_key = 5;
+  string result_starling_key = 6;
+  string show_rank_str = 7;
+  string option_id_str = 8;
+  int64 diss_miss_seconds = 9;
+}
+
+message GuessRound {
+  GuessText title = 1;
+  string round_id_str = 2;
+  string win_option = 4;
+  int64 start_time = 5;
+  int64 end_time = 6;
+  int32 guess_status = 7;
+  string room_id_str = 8;
+  int64 live_id = 9;
+  string corrected_option = 11;
+  bool is_auto_pin = 17;
+  int64 server_time = 100;
+}
+
+message GuessWidget {
+  int64 version_id = 1;
+  GuessRound guess_round = 2;
+  int64 total_bet_members = 4;
+  int32 result_submit_times = 5;
+  int64 edit_result_endtime = 6;
+}
+
+message GuessWidgets {
+  repeated GuessWidget guess_widgets = 1;
+}
+
+message WebcastGameGuessWidgetsMessage {
+  shared.message.CommonMessageData common = 1;
+  GuessWidgets guess_widgets = 2;
+}

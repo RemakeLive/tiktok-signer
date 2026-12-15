@@ -19,9 +19,13 @@ const BUNDLE = process.env.TTL_BUNDLE ?? '/tmp/webmssdk.js';
 const URL_UNDER_TEST =
   'wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300000000000000001&aid=1988';
 
-const bundle = fs.existsSync(BUNDLE) ? fs.readFileSync(BUNDLE, 'utf8') : null;
+const bundle = process.env.TTL_BUNDLE !== undefined || fs.existsSync(BUNDLE) ? fs.readFileSync(BUNDLE, 'utf8') : null;
 const bundleSource = bundle ?? undefined;
-const needsBundle = { skip: bundle ? false : `no signing bundle at ${BUNDLE}` };
+const needsBundle = { skip: bundle !== null ? false : `no signing bundle at ${BUNDLE}` };
+
+test('local signing bundles enforce the reviewed digest', async () => {
+  await assert.rejects(Signer.create({ bundlePath: BOOTSTRAP_PATH }), /expected SHA-256/);
+});
 
 test('a downloaded bundle must match its expected digest', async () => {
   await assert.rejects(
@@ -196,6 +200,7 @@ test('pinned signatures match the recorded ones byte for byte', needsBundle, asy
   };
   const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
   if (sha256(bundle ?? '') !== recorded.bundle_sha256) {
+    if (process.env.TTL_BUNDLE !== undefined) assert.fail('TTL_BUNDLE digest mismatch');
     t.skip('the bundle is not the one the signatures were recorded from');
     return;
   }

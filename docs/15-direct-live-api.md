@@ -7,8 +7,10 @@ the same handle through the WebSocket relay at `GET /v1/live` using the ticket's
 
 The broker normalizes the handle, resolves the current room with `ttl-live-discovery`, caches the
 result briefly, coalesces simultaneous lookups for the same creator, and asks the warm embedded
-signer for a fresh direct WebSocket descriptor. It never opens or owns a persistent TikTok LIVE
-socket. The Node SDK uses the returned Cookie/User-Agent metadata to connect directly to TikTok.
+signer for a fresh direct WebSocket descriptor. With `/v1/connect`, the Node SDK uses the returned
+Cookie/User-Agent metadata to open its own socket. With `/v1/live`, the relay opens the upstream
+socket. Use a dedicated viewer identity. Keep creator credentials and OAuth tokens out of the
+broker. See the [integration plan](21-live-coverage-plan.md).
 
 ## Run
 
@@ -28,7 +30,11 @@ non-loopback address without `API_KEYS` is rejected, since anyone who can reach
 the port could mint tickets.
 An existing session can be supplied with
 `TTL_SESSION_COOKIE` or `TTL_SESSION_FILE`; otherwise the service bootstraps one anonymous web
-identity at startup.
+identity at startup. Supplied jars require a nonempty `ttwid`. A `sessionid` or
+`sessionid_ss` marker selects account mode without verifying the account. A jar
+without either marker is a guest. The Rust service renews a guest before I/O
+when the server-supplied cookie deadline expires. Login requirements, challenges
+and transport errors do not cause identity replacement.
 
 ```powershell
 $env:SIGNING_BUNDLE = "C:\path\to\webmssdk.js"

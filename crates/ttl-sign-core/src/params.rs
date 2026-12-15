@@ -544,9 +544,19 @@ pub struct DirectSocketParams {
 
 impl DirectSocketParams {
     pub fn new(room_id: impl Into<String>) -> Self {
+        Self::with_device_id(room_id, random_device_id())
+    }
+
+    /// Params carrying a caller-owned `device_id`.
+    ///
+    /// A reconnect loop must build its params once per identity generation and reuse
+    /// the same `device_id` across attempts; minting one per attempt (what
+    /// [`Self::new`] does) makes every retry look like a new browser. Callers that own
+    /// an identity generation — from `tt_webid_v2`, or freshly minted once — pass it here.
+    pub fn with_device_id(room_id: impl Into<String>, device_id: impl Into<String>) -> Self {
         Self {
             room_id: room_id.into(),
-            device_id: random_device_id(),
+            device_id: device_id.into(),
             compress: Compression::default(),
             identity: Identity::default(),
             cluster: SocketCluster::default(),
@@ -793,6 +803,20 @@ mod tests {
             "&device_id=7300000000000000001",
         );
         assert_eq!(params.build(&preset).encode_raw(), expected);
+    }
+
+    /// Two generations of params built from one identity share its `device_id`;
+    /// the reconnect loop relies on this instead of re-minting per attempt.
+    #[test]
+    fn stable_device_id_survives_params_rebuilds() {
+        let device_id = "7300000000000000001";
+        let first = DirectSocketParams::with_device_id("7000000000000000000", device_id);
+        let second = DirectSocketParams::with_device_id("7000000000000000000", device_id);
+        assert_eq!(first.url(&preset()), second.url(&preset()));
+        assert!(first
+            .url(&preset())
+            .contains("device_id=7300000000000000001"));
+        assert_eq!(first.build(&preset()).get("did_rule"), Some("0"));
     }
 
     #[test]

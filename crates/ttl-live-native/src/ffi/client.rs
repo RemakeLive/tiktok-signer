@@ -8,7 +8,26 @@ use tokio::sync::watch;
 use ttl_live_core::{Error, LiveSink, State};
 use ttl_live_discovery::{DiscoveryClient, DiscoveryError, SigningProduct};
 use ttl_sign_core::{CookieJar, DevicePreset, LocationPreset, Preset, ScreenPreset};
-use ttl_sign_embedded::{EmbeddedSigner, Profile};
+#[cfg(not(test))]
+use ttl_sign_embedded::EmbeddedSigner;
+use ttl_sign_embedded::Profile;
+
+// The FFI lifecycle tests supply a tiny synthetic SDK. Only their private
+// engine accepts it. Production QuickJS construction always checks its pin.
+#[cfg(test)]
+type EmbeddedSigner = ttl_sign_embedded::Signer<TestEngine>;
+#[cfg(test)]
+struct TestEngine(ttl_sign_embedded::QuickJs);
+#[cfg(test)]
+impl ttl_sign_embedded::Engine for TestEngine {
+    const NAME: &'static str = "native-fixture";
+    fn start(bundle: &str, options: &str) -> Result<Self, ttl_sign_embedded::EmbeddedError> {
+        ttl_sign_embedded::QuickJs::start(bundle, options).map(Self)
+    }
+    fn sign(&mut self, url: &str, product: &str) -> Result<String, String> {
+        self.0.sign(url, product)
+    }
+}
 
 pub type EventCallback = unsafe extern "C" fn(*mut std::ffi::c_void, *const NativeEvent);
 pub type BatchCallback = unsafe extern "C" fn(*mut std::ffi::c_void, *const NativeBatch);
@@ -402,14 +421,75 @@ fn dispatcher(shared: Arc<Shared>, mut incoming: tokio::sync::mpsc::Receiver<Del
     }
     lock(&shared.callbacks).dispatcher = None;
 }
-struct Signer(Arc<EmbeddedSigner>);
+struct Signer {
+    inputs: Arc<Mutex<Inputs>>,
+    user_agent: String,
+}
+impl Signer {
+    async fn prepare(&self, cookies: CookieJar) -> Option<ttl_live_core::RefreshedIdentity> {
+        if !cookies.has_required_for_ws() || cookies.is_authenticated() {
+            return None;
+        }
+        let bundle = lock(&self.inputs).bundle.clone();
+        let profile = Profile {
+            user_agent: Some(self.user_agent.clone()),
+            cookie: Some(cookies.to_cookie_string()),
+            ..Profile::default()
+        };
+        // Dropping the receiver on cancellation prevents a late worker from
+        // replacing a newer identity after disconnect.
+        let (prepared, answer) = tokio::sync::oneshot::channel();
+        thread::Builder::new()
+            .name("ttl-live-prepare".into())
+            .spawn(move || {
+                let _ = prepared.send(EmbeddedSigner::with_product(
+                    bundle,
+                    profile,
+                    SigningProduct::FrontierSign,
+                ));
+            })
+            .ok()?;
+        let signer = answer.await.ok()?.ok()?;
+        if cookies.ttwid_expired() {
+            return None;
+        }
+        let mut inputs = lock(&self.inputs);
+        inputs.signer = Some(Arc::new(signer));
+        inputs.cookies = cookies.clone();
+        Some(ttl_live_core::RefreshedIdentity {
+            cookies,
+            device_id: None,
+        })
+    }
+}
 impl ttl_live_core::SocketSigner for Signer {
     fn sign<'a>(&'a self, url: &'a str) -> ttl_live_core::SignFuture<'a> {
         Box::pin(async move {
-            self.0
-                .sign_with(url, SigningProduct::WsDirect)
+            let signer = lock(&self.inputs)
+                .signer
+                .clone()
+                .ok_or_else(|| ttl_live_core::SignError::Other("missing signer".into()))?;
+            signer
+                .sign_with(url, SigningProduct::FrontierSign)
                 .await
-                .map_err(|_| ())
+                .map_err(|_| ttl_live_core::SignError::Other("signing failed".into()))
+        })
+    }
+    fn is_guest(&self) -> bool {
+        lock(&self.inputs).automatic_guest
+    }
+    fn refresh_identity(&self) -> ttl_live_core::RefreshFuture<'_> {
+        Box::pin(async move {
+            if !self.is_guest() {
+                return None;
+            }
+            let fresh = ttl_live_discovery::identity::bootstrap_guest_identity(
+                &self.user_agent,
+                std::time::Duration::from_secs(15),
+            )
+            .await
+            .ok()?;
+            self.prepare(fresh.cookies).await
         })
     }
 }
@@ -420,6 +500,7 @@ struct Control {
     stopping: bool,
 }
 struct Inputs {
+    automatic_guest: bool,
     signer: Option<Arc<EmbeddedSigner>>,
     cookies: CookieJar,
     bundle: String,
@@ -532,18 +613,23 @@ pub unsafe extern "C" fn ttl_live_client_create(options: *const LiveOptions) -> 
             ScreenPreset::FHD,
         );
         let cookies = CookieJar::parse(cookie);
+        if !cookie.is_empty() && !cookies.has_required_for_ws() {
+            fail(ResultCode::Auth, "the supplied session requires ttwid");
+            return ptr::null_mut();
+        }
         let signer = if cookies.is_empty() {
             None
         } else {
-            match EmbeddedSigner::with_product(
+            let signer_result = EmbeddedSigner::with_product(
                 bundle,
                 Profile {
                     user_agent: Some(preset.user_agent()),
                     cookie: Some(cookie.to_owned()),
                     ..Profile::default()
                 },
-                SigningProduct::WsDirect,
-            ) {
+                SigningProduct::FrontierSign,
+            );
+            match signer_result {
                 Ok(s) => Some(Arc::new(s)),
                 Err(_) => {
                     fail(
@@ -578,6 +664,7 @@ pub unsafe extern "C" fn ttl_live_client_create(options: *const LiveOptions) -> 
                 stopping: false,
             }),
             inputs: Arc::new(Mutex::new(Inputs {
+                automatic_guest: cookies.is_empty(),
                 signer,
                 cookies,
                 bundle: bundle.to_owned(),
@@ -658,6 +745,7 @@ pub unsafe extern "C" fn ttl_live_client_connect(client: *mut NativeClient) -> R
                         shared.on_state(State::Error,"discovery failed"); return;
                     }
                 };
+                let signer = Signer {inputs: inputs.clone(), user_agent: preset.user_agent()};
                 let needs_identity = lock(&inputs).cookies.is_empty();
                 if needs_identity {
                     let user_agent = preset.user_agent();
@@ -677,27 +765,16 @@ pub unsafe extern "C" fn ttl_live_client_connect(client: *mut NativeClient) -> R
                             shared.error(code,false,status,message);shared.on_state(State::Error,"identity acquisition failed");return;
                         }
                     };
-                    lock(&inputs).cookies = identity.cookies;
-                }
-                if lock(&inputs).signer.is_none() {
-                    let (bundle,cookie) = {let i = lock(&inputs);(i.bundle.clone(),i.cookies.to_cookie_string())};
-                    // Engine startup can block; wait on a separate preparation thread
-                    // so cancellation always releases the LIVE worker immediately.
-                    let (prepared,answer) = tokio::sync::oneshot::channel();
-                    let profile = Profile {user_agent:Some(preset.user_agent()),cookie:Some(cookie),..Profile::default()};
-                    if thread::Builder::new().name("ttl-live-prepare".into()).spawn(move || {
-                        let _ = prepared.send(EmbeddedSigner::with_product(bundle,profile,SigningProduct::WsDirect));
-                    }).is_err() { shared.error(ResultCode::Internal,false,0,"could not start signer preparation");return; }
                     let prepared = tokio::select! { biased;
                         _ = ttl_live_core::cancelled(&mut rx) => return,
-                        result = answer => result,
+                        result = signer.prepare(identity.cookies) => result,
                     };
-                    match prepared {
-                        Ok(Ok(s)) => lock(&inputs).signer = Some(Arc::new(s)),
-                        _ => { shared.error(ResultCode::Signer,false,0,"could not prepare the explicit signing bundle");shared.on_state(State::Error,"signer initialization failed");return; }
+                    if prepared.is_none() {
+                        shared.error(ResultCode::Signer,false,0,"could not prepare the explicit signing bundle");
+                        shared.on_state(State::Error,"signer initialization failed");return;
                     }
                 }
-                let (signer,cookies) = {let i = lock(&inputs);(Signer(i.signer.as_ref().expect("initialized signer").clone()),i.cookies.clone())};
+                let cookies = lock(&inputs).cookies.clone();
                 ttl_live_core::run(&signer,&cookies,&preset,&room,retries,shared.as_ref(),rx).await;
             });
         }));

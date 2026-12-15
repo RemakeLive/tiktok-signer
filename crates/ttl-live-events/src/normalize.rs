@@ -14,8 +14,10 @@ use ttl_live_proto::messages::{
     OfflineGameInfo, PerceptionDialogInfo, PollOptionInfo, ProductAtmosphereTag, ProductSnapShot,
     PromotionInfo, PunishEventInfo, RankAnimationInfo, RankUpdate, UnionAnimationInfo,
     UserFanTicket, Voucher, WebcastAccessControlMessage, WebcastBarrageMessage,
-    WebcastBoostCardMessage, WebcastBottomMessage, WebcastCapsuleMessage, WebcastCaptionMessage,
-    WebcastChatMessage, WebcastControlMessage, WebcastEmoteChatMessage,
+    WebcastBattleGameplayMessage, WebcastBoostCardMessage, WebcastBottomMessage,
+    WebcastCapsuleMessage, WebcastCaptionMessage, WebcastChatMessage,
+    WebcastCohostLayoutUpdateMessage, WebcastCompetitionContributorMessage,
+    WebcastCompetitionMessage, WebcastControlMessage, WebcastEmoteChatMessage,
     WebcastGameRankNotifyMessage, WebcastGiftBroadcastMessage,
     WebcastGiftDynamicRestrictionMessage, WebcastGiftMessage, WebcastGiftPanelUpdateMessage,
     WebcastGiftPromptMessage, WebcastGuideMessage, WebcastHourlyRankRewardMessage,
@@ -35,17 +37,20 @@ use ttl_live_proto::messages::{
 };
 use ttl_live_proto::webcast::chatroom::api::SubPinCard;
 use ttl_live_proto::webcast::im::{
-    BizSpotInfo, WebcastLinkMicLayoutStateMessage, WebcastLinkStateMessage,
+    BizSpotInfo, WebcastLinkMicLayoutStateMessage, WebcastLinkStateMessage, WebcastSystemMessage,
 };
 use ttl_live_proto::webcast::linkmic::common::{
-    GroupChannelAllUser, GroupPlayer, LayoutState, LinkUserState, SpotInfo,
+    GroupChannelAllUser, GroupPlayer, LayoutData, LayoutState, LinkUserState, SpotInfo,
 };
 use ttl_live_proto::webcast::model::base::emoji::EmoteModel;
 use ttl_live_proto::webcast::model::base::user::BadgeStruct;
 use ttl_live_proto::webcast::model::base::ImageModel;
 use ttl_live_proto::webcast::model::data::oec_msg::OecLiveShoppingMessageV2;
 use ttl_live_proto::webcast::model::game::WebcastAccessRecallMessage;
-use ttl_live_proto::webcast::model::gift::model::{LiveStreamSubGoal, WebcastGoalUpdateMessage};
+use ttl_live_proto::webcast::model::gift::assets::AssetsModel;
+use ttl_live_proto::webcast::model::gift::model::{
+    AssetBundle, GiftEffect, LiveStreamSubGoal, MatchInfo, WebcastGoalUpdateMessage,
+};
 use ttl_live_proto::webcast::model::live::r#match::{
     BattleComboInfo, BattleTeamResult, BattleTeamUser, BattleTeamUserArmies, BattleUserInfo,
     CommonCardInfo,
@@ -59,19 +64,23 @@ use ttl_live_proto::webcast::model::message::linkcore::{
 use ttl_live_proto::webcast::model::rank::RankTabInfo;
 use ttl_live_proto::webcast::model::viewer_picks::GiftPickWithScore;
 use ttl_live_proto::webcast::model::Gift;
+use ttl_live_proto::webcast::model::GiftTrayInfo;
 use ttl_live_proto::webcast::model::VoteUser;
 use url::Url;
 
 use crate::event::{
     AccessControlEvent, AccessRecallEvent, BannerEvent, BarrageEvent, BarrageEventParam,
-    BattleAnchorSummary, BattleArmyEntry, BattleArmyUser, BattleComboSummary,
-    BattleInviteePermissionSummary, BattleResultSummary, BattleSettingSummary,
-    BattleSupportedAction, BattleTeamArmySummary, BattleTeamMemberSummary, BattleTeamResultSummary,
-    BattleTeamUserSummary, BoostCardEvent, BoostCardSummary, BottomEvent, CapsuleEvent,
-    CaptionContentSummary, CaptionEvent, ChatEvent, ControlEvent, EmoteChatEvent, EnvelopeEvent,
-    GameRankNotifyEvent, GiftBroadcastEvent, GiftDynamicRestrictionEvent, GiftEvent,
-    GiftPanelGalleryProgressEntry, GiftPanelGoalProgressEntry, GiftPanelRoomBasedGiftEntry,
-    GiftPanelUpdateEvent, GiftPromptEvent, GiftReceiverRestriction, GiftSceneRestriction,
+    BattleAnchorSummary, BattleArmyEntry, BattleArmyUser, BattleComboSummary, BattleGameplayEvent,
+    BattleInviteePermissionSummary, BattleLeagueInfoSummary, BattleLeagueScoreSummary,
+    BattleResultSummary, BattleSettingSummary, BattleSupportedAction, BattleTeamArmySummary,
+    BattleTeamMemberSummary, BattleTeamResultSummary, BattleTeamUserSummary, BoostCardEvent,
+    BoostCardSummary, BottomEvent, CapsuleEvent, CaptionContentSummary, CaptionEvent, ChatEvent,
+    CohostLayoutUpdateEvent, CompetitionContributorEvent, CompetitionEvent, ControlEvent,
+    CrossRoomLayoutSummary, EmoteChatEvent, EnvelopeEvent, GameRankNotifyEvent,
+    GiftAssetBundleSummary, GiftAssetSummary, GiftBroadcastEvent, GiftDynamicRestrictionEvent,
+    GiftEffectSummary, GiftEvent, GiftMatchInfoSummary, GiftPanelGalleryProgressEntry,
+    GiftPanelGoalProgressEntry, GiftPanelRoomBasedGiftEntry, GiftPanelUpdateEvent, GiftPromptEvent,
+    GiftReceiverRestriction, GiftSceneRestriction, GiftTraySummary, GiftVideoResourceSummary,
     GoalPinInfo, GoalSubGoal, GoalUpdateEvent, GuideEvent, HourlyRankRewardEvent, HourlyRankWinner,
     ImDeleteEvent, LikeEvent, LinkLayerContentSummary, LinkLayerEvent, LinkMessageContentSummary,
     LinkMessageEvent, LinkMicArmiesEvent, LinkMicBattleEvent, LinkMicBattleItemCardEvent,
@@ -91,12 +100,14 @@ use crate::event::{
     RankTabSummary, RankTextEvent, RankUnionAnimationSummary, RankUpdateEvent, RankUpdateSummary,
     RoomEvent, RoomNotifyEvent, RoomNotifySummary, RoomPinEvent, RoomUserEvent, RoomVerifyEvent,
     SocialEvent, SpeakerEvent, SubGoalPinCardSummary, SubPinCardSummary, SubPinEvent,
-    SubscribeEvent, ToastEvent, UnauthorizedMemberEvent, ValidRanksSummary, ViewerGiftPick,
-    ViewerPicksUpdateEvent, MAX_BARRAGE_EVENT_PARAMS_PER_EVENT, MAX_BATTLE_ENTRIES_PER_EVENT,
-    MAX_BATTLE_USERS_PER_EVENT, MAX_BOOST_CARDS_PER_EVENT, MAX_CAPTION_CONTENTS_PER_EVENT,
-    MAX_EMOTES_PER_EVENT, MAX_EMOTE_ID_LENGTH, MAX_EMOTE_URL_LENGTH,
-    MAX_FAN_TICKET_USERS_PER_EVENT, MAX_GIFT_PANEL_ENTRIES_PER_EVENT,
+    SubscribeEvent, SystemEvent, ToastEvent, UnauthorizedMemberEvent, ValidRanksSummary,
+    ViewerGiftPick, ViewerPicksUpdateEvent, MAX_BARRAGE_EVENT_PARAMS_PER_EVENT,
+    MAX_BATTLE_ENTRIES_PER_EVENT, MAX_BATTLE_USERS_PER_EVENT, MAX_BOOST_CARDS_PER_EVENT,
+    MAX_CAPTION_CONTENTS_PER_EVENT, MAX_COHOST_LAYOUT_SPOTS_PER_EVENT, MAX_EMOTES_PER_EVENT,
+    MAX_EMOTE_ID_LENGTH, MAX_EMOTE_URL_LENGTH, MAX_FAN_TICKET_USERS_PER_EVENT,
+    MAX_GIFT_ASSET_IDS_PER_EVENT, MAX_GIFT_PANEL_ENTRIES_PER_EVENT,
     MAX_GIFT_RESTRICTION_GIDS_PER_EVENT, MAX_GIFT_RESTRICTION_RECEIVERS_PER_EVENT,
+    MAX_GIFT_TRAY_COLORS_PER_EVENT, MAX_GIFT_VIDEO_RESOURCES_PER_EVENT,
     MAX_GOAL_SUB_GOALS_PER_EVENT, MAX_HOURLY_RANK_WINNERS_PER_EVENT, MAX_IM_DELETE_IDS_PER_EVENT,
     MAX_LINKED_USERS_PER_EVENT, MAX_LINK_MIC_LAYOUT_SPOTS_PER_EVENT,
     MAX_LINK_STATE_MUTED_CHANNELS_PER_EVENT, MAX_LINK_STATE_SPOTS_PER_EVENT,
@@ -193,10 +204,16 @@ fn normalize_emote(emote: Option<EmoteModel>, index: Option<i32>) -> Option<Live
         // colliding identifier.
         return None;
     }
-    let image_url = emote_image_url(emote.image.take());
+    // One image block feeds the URL plus the additive dimension/uri/
+    // animation fields. The index is preserved verbatim: no splice is
+    // attempted with it (its unit is unconfirmed).
+    let image = emote.image.take();
+    let image_url = image.as_ref().and_then(emote_image_url_from);
     if emote.emote_id.is_empty() && image_url.is_none() {
         return None;
     }
+    let uuid = (!emote.uuid.is_empty() && emote.uuid.len() <= MAX_EMOTE_ID_LENGTH)
+        .then(|| emote.uuid.clone());
     Some(LiveEmote {
         id: emote.emote_id,
         // No v3 field is verified to be the textual shortcode; see `LiveEmote`.
@@ -205,16 +222,32 @@ fn normalize_emote(emote: Option<EmoteModel>, index: Option<i32>) -> Option<Live
         index,
         emote_type: (emote.emote_type != 0).then_some(emote.emote_type),
         package_id: (!emote.package_id.is_empty()).then_some(emote.package_id),
+        uuid,
+        audit_status: (emote.audit_status != 0).then_some(emote.audit_status),
+        emote_scene: (emote.emote_scene != 0).then_some(emote.emote_scene),
+        image_height: image
+            .as_ref()
+            .and_then(|image| (image.height != 0).then_some(image.height)),
+        image_width: image
+            .as_ref()
+            .and_then(|image| (image.width != 0).then_some(image.width)),
+        image_uri: image.as_ref().and_then(|image| {
+            (!image.uri.is_empty() && image.uri.len() <= MAX_EMOTE_URL_LENGTH)
+                .then(|| image.uri.clone())
+        }),
+        image_is_animated: image
+            .as_ref()
+            .and_then(|image| image.is_animated.then_some(true)),
     })
 }
 
-/// First usable artwork URL from the emote's `ImageModel`, taking ownership of
-/// the chosen string so the accepted URL is never cloned.
-fn emote_image_url(image: Option<ImageModel>) -> Option<String> {
-    image?
+/// First usable artwork URL from the emote's `ImageModel`.
+pub(crate) fn emote_image_url_from(image: &ImageModel) -> Option<String> {
+    image
         .url_list
-        .into_iter()
+        .iter()
         .find(|url| sanitize_image_url(url).is_some())
+        .cloned()
 }
 
 /// Accepts an absolute `http`/`https` URL with a real hostname and rejects
@@ -264,7 +297,17 @@ pub(crate) fn gift(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
     // The nested `gift` detail block is frequently omitted on repeat messages,
     // so name and diamond count fall back to empty rather than failing.
     let detail = message.gift.as_ref();
-    Ok(LiveEvent::Gift(GiftEvent {
+    // Studio's big-gift rule: colour-specific effect first, primary second.
+    let primary_effect_id = detail.map(|gift| gift.primary_effect_id);
+    let color_effect_id = detail.and_then(|gift| {
+        gift.color_infos
+            .iter()
+            .find(|info| info.color_id == message.color_id)
+            .map(|info| info.color_effect_id)
+            .filter(|value| *value != 0)
+            .or_else(|| primary_effect_id.filter(|value| *value != 0))
+    });
+    Ok(LiveEvent::Gift(Box::new(GiftEvent {
         user: EventUser::normalize_with_identity(
             message.user.as_ref(),
             message.user_identity.as_ref(),
@@ -277,7 +320,290 @@ pub(crate) fn gift(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
         group_id: count(message.group_id),
         repeat_end: message.repeat_end != 0,
         gift_image_url: detail.and_then(gift_image_url),
+        gift_type: detail.and_then(|gift| (gift.r#type != 0).then_some(gift.r#type)),
+        duration: detail.and_then(|gift| (gift.duration != 0).then_some(gift.duration)),
+        primary_effect_id: primary_effect_id.filter(|value| *value != 0),
+        color_id: (message.color_id != 0).then_some(message.color_id),
+        color_effect_id,
+        to_user: message
+            .to_user
+            .as_ref()
+            .map(|user| EventUser::normalize(Some(user))),
+        group_count: count_opt(i64::from(message.group_count)),
+        fan_ticket_count: count_opt(i64::from(message.fan_ticket_count)),
+        is_first_sent: message.is_first_sent.then_some(true),
+        display_duration_ms: (message.display_duration_ms != 0)
+            .then_some(message.display_duration_ms),
+        tray_display_text: message
+            .tray_display_text
+            .as_ref()
+            .map(|text| text_string(Some(text))),
+        tray: message.tray_info.as_ref().map(gift_tray_summary),
+        match_info: message.match_info.as_ref().map(gift_match_summary),
+        gift_asset: message.asset.as_ref().map(gift_asset_summary),
+        asset_bundle: message.asset_bundle.as_ref().map(gift_bundle_summary),
+        gift_effect: message.gift_effect.as_ref().map(gift_effect_summary),
+    })))
+}
+
+/// Clamped count, omitted when zero (proto3 absent-or-zero).
+fn count_opt(value: i64) -> Option<u64> {
+    let value = count(value);
+    (value != 0).then_some(value)
+}
+
+/// An md5 kept only as exactly 32 hex chars; anything else is dropped.
+fn validated_md5(value: &str) -> Option<String> {
+    (value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| value.to_owned())
+}
+
+/// First absolute `http(s)` URL of a `ResourceModel` list, strictly
+/// validated like emote artwork (no credentials, bounded length).
+fn first_valid_http_url(urls: &[String]) -> Option<String> {
+    urls.iter()
+        .find(|url| sanitize_image_url(url).is_some())
+        .cloned()
+}
+
+/// First `cap` strings in wire order.
+fn capped_strings(values: &[String], cap: usize) -> Vec<String> {
+    values.iter().take(cap).cloned().collect()
+}
+
+fn gift_tray_summary(tray: &GiftTrayInfo) -> GiftTraySummary {
+    GiftTraySummary {
+        can_mirror: tray.can_mirror,
+        tray_dynamic_img_url: tray
+            .tray_dynamic_img
+            .as_ref()
+            .and_then(emote_image_url_from),
+        tray_normal_bg_img_url: tray
+            .tray_normal_bg_img
+            .as_ref()
+            .and_then(emote_image_url_from),
+        tray_small_bg_img_url: tray
+            .tray_small_bg_img
+            .as_ref()
+            .and_then(emote_image_url_from),
+        right_tag_bg_img_url: tray
+            .right_tag_bg_img
+            .as_ref()
+            .and_then(emote_image_url_from),
+        tray_normal_bg_color: capped_strings(
+            &tray.tray_normal_bg_color,
+            MAX_GIFT_TRAY_COLORS_PER_EVENT,
+        ),
+        tray_small_bg_color: capped_strings(
+            &tray.tray_small_bg_color,
+            MAX_GIFT_TRAY_COLORS_PER_EVENT,
+        ),
+        right_tag_bg_color: capped_strings(
+            &tray.right_tag_bg_color,
+            MAX_GIFT_TRAY_COLORS_PER_EVENT,
+        ),
+        right_tag_text: text_string(tray.right_tag_text.as_ref()),
+        tray_name_text_color: tray.tray_name_text_color.clone(),
+        tray_desc_text_color: tray.tray_desc_text_color.clone(),
+        right_tag_jump_schema: tray.right_tag_jump_schema.clone(),
+        gift_tray_jump_schema: tray.gift_tray_jump_schema.clone(),
+    }
+}
+
+fn gift_match_summary(info: &MatchInfo) -> GiftMatchInfoSummary {
+    GiftMatchInfoSummary {
+        critical: info.critical,
+        effect_card_in_use: info.effect_card_in_use,
+        multiplier_type: info.multiplier_type,
+        multiplier_value: info.multiplier_value,
+    }
+}
+
+fn gift_asset_summary(asset: &AssetsModel) -> GiftAssetSummary {
+    GiftAssetSummary {
+        resource_uri: (!asset.resource_uri.is_empty()
+            && asset.resource_uri.len() <= MAX_EMOTE_URL_LENGTH)
+            .then(|| asset.resource_uri.clone()),
+        resource_url: asset
+            .resource_url
+            .as_ref()
+            .and_then(|resource| first_valid_http_url(&resource.url_list)),
+        md5: validated_md5(&asset.md5),
+        resource_type: asset.resource_type,
+        size: asset.size,
+        gift_duration: asset
+            .loki_content
+            .as_ref()
+            .map(|loki| loki.gift_duration)
+            .filter(|value| *value != 0),
+        video_resource_count: asset.video_resource_list.len() as u64,
+        video_resources: asset
+            .video_resource_list
+            .iter()
+            .take(MAX_GIFT_VIDEO_RESOURCES_PER_EVENT)
+            .map(|video| GiftVideoResourceSummary {
+                type_name: video.video_type_name.clone(),
+                url: video
+                    .video_url
+                    .as_ref()
+                    .and_then(|resource| first_valid_http_url(&resource.url_list)),
+                md5: validated_md5(&video.video_md5),
+            })
+            .collect(),
+    }
+}
+
+fn gift_bundle_summary(bundle: &AssetBundle) -> GiftAssetBundleSummary {
+    let prefab_ids: &[i64] = bundle
+        .prefab_bundle
+        .as_ref()
+        .map(|prefab| prefab.prefab_effect_ids.as_slice())
+        .unwrap_or(&[]);
+    let stream = bundle.stream_effect_spec.as_ref();
+    GiftAssetBundleSummary {
+        asset_count: bundle.assets.len() as u64,
+        prefab_effect_id_count: prefab_ids.len() as u64,
+        prefab_effect_ids: capped_ids(prefab_ids, MAX_GIFT_ASSET_IDS_PER_EVENT),
+        stream_basic_asset_id: stream
+            .and_then(|spec| (spec.basic_asset_id != 0).then_some(spec.basic_asset_id)),
+        stream_extra_asset_id_count: stream
+            .map(|spec| spec.extra_asset_ids.len() as u64)
+            .unwrap_or(0),
+        stream_extra_asset_ids: capped_ids(
+            stream
+                .map(|spec| spec.extra_asset_ids.as_slice())
+                .unwrap_or(&[]),
+            MAX_GIFT_ASSET_IDS_PER_EVENT,
+        ),
+    }
+}
+
+fn gift_effect_summary(effect: &GiftEffect) -> GiftEffectSummary {
+    let specs = effect.specs.as_ref();
+    let prefab = specs.and_then(|specs| specs.prefab.as_ref());
+    let lynx_ids: &[i64] = specs
+        .and_then(|specs| specs.lynx.as_ref())
+        .map(|lynx| lynx.asset_ids.as_slice())
+        .unwrap_or(&[]);
+    let stream = specs.and_then(|specs| specs.stream_effect_spec.as_ref());
+    GiftEffectSummary {
+        asset_count: effect.assets.len() as u64,
+        has_specs: specs.is_some(),
+        prefab_template_asset_id: prefab
+            .and_then(|prefab| (prefab.template_asset_id != 0).then_some(prefab.template_asset_id)),
+        prefab_asset_id_count: prefab
+            .map(|prefab| prefab.prefab_asset_ids.len() as u64)
+            .unwrap_or(0),
+        prefab_asset_ids: capped_ids(
+            prefab
+                .map(|prefab| prefab.prefab_asset_ids.as_slice())
+                .unwrap_or(&[]),
+            MAX_GIFT_ASSET_IDS_PER_EVENT,
+        ),
+        lynx_asset_id_count: lynx_ids.len() as u64,
+        lynx_asset_ids: capped_ids(lynx_ids, MAX_GIFT_ASSET_IDS_PER_EVENT),
+        stream_basic_asset_id: stream
+            .and_then(|spec| (spec.basic_asset_id != 0).then_some(spec.basic_asset_id)),
+        stream_extra_asset_id_count: stream
+            .map(|spec| spec.extra_asset_ids.len() as u64)
+            .unwrap_or(0),
+        stream_extra_asset_ids: capped_ids(
+            stream
+                .map(|spec| spec.extra_asset_ids.as_slice())
+                .unwrap_or(&[]),
+            MAX_GIFT_ASSET_IDS_PER_EVENT,
+        ),
+        has_cross_screen_sticker: specs.is_some_and(|specs| specs.cross_screen_sticker.is_some()),
+        has_serial_spec: specs.is_some_and(|specs| specs.serial_spec.is_some()),
+    }
+}
+
+pub(crate) fn system(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let message = WebcastSystemMessage::decode(payload)?;
+    Ok(LiveEvent::System(SystemEvent {
+        message: message.message,
     }))
+}
+
+pub(crate) fn cohost_layout_update(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let message = WebcastCohostLayoutUpdateMessage::decode(payload)?;
+    Ok(LiveEvent::CohostLayoutUpdate(CohostLayoutUpdateEvent {
+        cross_room_layout: message
+            .cross_room_layout
+            .as_ref()
+            .map(cross_room_layout_summary),
+        toast_display_text: text_string(message.toast_display_text.as_ref()),
+    }))
+}
+
+pub(crate) fn battle_gameplay(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let message = WebcastBattleGameplayMessage::decode(payload)?;
+    Ok(LiveEvent::BattleGameplay(BattleGameplayEvent {
+        battle_id: message.battle_id,
+        gameplay_type: message.gameplay_type,
+        update_type: message.update_type,
+        has_ice_showdown_info: message.ice_showdown_info.is_some(),
+        is_match_challenge: message.is_match_challenge,
+        has_goofy_effect_info: message.goofy_effect_info.is_some(),
+        has_challenge_info: message.challenge_info.is_some(),
+    }))
+}
+
+pub(crate) fn competition(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let message = WebcastCompetitionMessage::decode(payload)?;
+    use ttl_live_proto::messages::webcast_competition_message::Content;
+    let (content_block, content_field_number) = match &message.content {
+        None => (None, None),
+        Some(Content::Initiate(_)) => (Some("initiate"), Some(100)),
+        Some(Content::Content101(_)) => (Some("content_101"), Some(101)),
+        Some(Content::Content102(_)) => (Some("content_102"), Some(102)),
+        Some(Content::Content103(_)) => (Some("content_103"), Some(103)),
+        Some(Content::Content104(_)) => (Some("content_104"), Some(104)),
+        Some(Content::Content105(_)) => (Some("content_105"), Some(105)),
+        Some(Content::Content106(_)) => (Some("content_106"), Some(106)),
+        Some(Content::Content107(_)) => (Some("content_107"), Some(107)),
+        Some(Content::Content108(_)) => (Some("content_108"), Some(108)),
+        Some(Content::Content109(_)) => (Some("content_109"), Some(109)),
+        Some(Content::BeansAvatar(_)) => (Some("beans_avatar"), Some(110)),
+    };
+    Ok(LiveEvent::Competition(CompetitionEvent {
+        competition_type: message.r#type,
+        has_biz_common: message.biz_common.is_some(),
+        content_block: content_block.map(str::to_owned),
+        content_field_number,
+        cross_room_layout: message
+            .cross_room_layout
+            .as_ref()
+            .map(cross_room_layout_summary),
+    }))
+}
+
+pub(crate) fn competition_contributor(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
+    let message = WebcastCompetitionContributorMessage::decode(payload)?;
+    Ok(LiveEvent::CompetitionContributor(
+        CompetitionContributorEvent {
+            battle_type: message.battle_type,
+            channel: message.channel,
+            has_competition: message.competition.is_some(),
+            team_info_count: message.team_infos.len() as u64,
+        },
+    ))
+}
+
+fn cross_room_layout_summary(layout: &LayoutData) -> CrossRoomLayoutSummary {
+    CrossRoomLayoutSummary {
+        layout: layout.layout.as_ref().map(link_state_layout),
+        spot_count: layout.spot_list.len() as u64,
+        spots: layout
+            .spot_list
+            .iter()
+            .take(MAX_COHOST_LAYOUT_SPOTS_PER_EVENT)
+            .map(link_state_spot)
+            .collect(),
+        version: layout.version,
+        group_channel_id: layout.group_channel_id,
+        ui_position_count: layout.ui_pos.len() as u64,
+    }
 }
 
 pub(crate) fn like(payload: &[u8]) -> Result<LiveEvent, prost::DecodeError> {
@@ -1875,6 +2201,10 @@ pub(crate) fn link_mic_battle(payload: &[u8]) -> Result<LiveEvent, prost::Decode
     battle_results.sort_by_key(|(key, _)| **key);
     let mut battle_combos: Vec<_> = message.battle_combo_v2.iter().collect();
     battle_combos.sort_by_key(|(key, _)| **key);
+    let mut league_infos: Vec<_> = message.league_info_map.iter().collect();
+    league_infos.sort_by_key(|(key, _)| **key);
+    let mut league_scores: Vec<_> = message.league_score_info_map.iter().collect();
+    league_scores.sort_by_key(|(key, _)| **key);
     Ok(LiveEvent::LinkMicBattle(LinkMicBattleEvent {
         battle_id: message.battle_id,
         action: message.action,
@@ -1944,7 +2274,66 @@ pub(crate) fn link_mic_battle(payload: &[u8]) -> Result<LiveEvent, prost::Decode
             .take(MAX_BATTLE_ENTRIES_PER_EVENT)
             .map(battle_team_army_summary)
             .collect(),
+        league_infos: league_infos
+            .into_iter()
+            .take(MAX_BATTLE_ENTRIES_PER_EVENT)
+            .map(|(key, info)| battle_league_summary(*key, info))
+            .collect(),
+        league_score_infos: league_scores
+            .into_iter()
+            .take(MAX_BATTLE_ENTRIES_PER_EVENT)
+            .map(|(key, score)| battle_league_score_summary(*key, score))
+            .collect(),
     }))
+}
+
+fn battle_league_summary(
+    key: i64,
+    info: &ttl_live_proto::webcast::chatroom::model::interact::GiftGalleryBadgeInfo,
+) -> BattleLeagueInfoSummary {
+    let league = info.league_info.as_ref();
+    let gallery = info.gallery_info.as_ref();
+    BattleLeagueInfoSummary {
+        key,
+        league_name: info.league_name.clone(),
+        background_color: info.background_color.clone(),
+        separator_color: info.separator_color.clone(),
+        dark_mode_background_color: info.dark_mode_background_color.clone(),
+        schema: info.schema.clone(),
+        has_league_info: league.is_some(),
+        league_should_show: league.is_some_and(|section| section.should_show),
+        league_icon_url: league.and_then(|section| first_model_image_url(section.icon.as_ref())),
+        league_display_text: league
+            .and_then(|section| section.display_text.as_ref())
+            .map(|text| text.content.clone())
+            .unwrap_or_default(),
+        has_gallery_info: gallery.is_some(),
+        gallery_should_show: gallery.is_some_and(|section| section.should_show),
+        gallery_icon_url: gallery.and_then(|section| first_model_image_url(section.icon.as_ref())),
+        gallery_display_text: gallery
+            .and_then(|section| section.display_text.as_ref())
+            .map(|text| text.content.clone())
+            .unwrap_or_default(),
+    }
+}
+
+fn battle_league_score_summary(
+    key: i64,
+    score: &ttl_live_proto::webcast::model::live::r#match::LeagueScoreInfo,
+) -> BattleLeagueScoreSummary {
+    BattleLeagueScoreSummary {
+        key,
+        estimated_score: count(score.estimated_score),
+        is_opt_out: score.is_opt_out,
+        is_activity_period: score.is_activity_period,
+        class_opt_out: score.class_opt_out,
+        match_theme: score.match_theme,
+        content_text: text_string(score.content_text.as_ref()),
+        content_text_open: text_string(score.content_text_open.as_ref()),
+        left_icon_url: first_model_image_url(score.left_icon.as_ref()),
+        right_icon_url: first_model_image_url(score.right_icon.as_ref()),
+        right_schema_jump_link: score.right_schema_jump_link.clone(),
+    }
 }
 
 fn battle_result_summary(key: i64, result: &BattleResult) -> BattleResultSummary {
@@ -2502,7 +2891,7 @@ pub(crate) fn game_rank_notify(payload: &[u8]) -> Result<LiveEvent, prost::Decod
 /// Bounded summary of a nested room-notify block. The
 /// `privilege_log_extra` (order identifiers) and `event_tracking` detail
 /// blocks are never read here (see [`RoomNotifySummary`]).
-fn room_notify_summary(notify: &WebcastRoomNotifyMessage) -> RoomNotifySummary {
+pub(crate) fn room_notify_summary(notify: &WebcastRoomNotifyMessage) -> RoomNotifySummary {
     RoomNotifySummary {
         notify_type: notify.notify_type,
         content: notify.content.clone(),
@@ -3315,7 +3704,7 @@ fn first_model_image_url(image: Option<&ImageModel>) -> Option<String> {
 /// This is a display convenience, not a confirmed rendering of TikTok's
 /// `Text` semantics, which is why it is documented rather than presented as
 /// the message text.
-fn text_string(text: Option<&Text>) -> String {
+pub(crate) fn text_string(text: Option<&Text>) -> String {
     let Some(text) = text else {
         return String::new();
     };

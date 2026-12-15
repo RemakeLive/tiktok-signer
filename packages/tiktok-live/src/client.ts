@@ -10,6 +10,7 @@ import { EventDelivery, type DeliveryOptions, type DeliveryMetrics } from "./del
 // What is required is a TikTok-issued client identity. A normal public `/live` navigation supplies
 // an anonymous `ttwid` identity, so an account session is optional for public rooms.
 
+import { randomInt } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import NodeWebSocket from 'ws';
@@ -53,9 +54,11 @@ export const DEFAULT_RECONNECT: Readonly<ReconnectPolicy> = Object.freeze({
   maxMs: 60_000,
 });
 
-/// The device id the query claims. The page uses its own `tt_webid_v2`, so a session that carries
-/// one is used, and this is only the fallback.
-const FALLBACK_DEVICE_ID = '7300000000000000001';
+// Match Rust's 19-digit shape without passing a 64-bit ID through a JS number.
+function newDeviceId(): string {
+  return String(randomInt(1, 10)) + Array.from({length: 2}, () =>
+    String(randomInt(1_000_000_000)).padStart(9, '0')).join('');
+}
 
 /// How long to wait for the handshake before calling it refused.
 const OPEN_TIMEOUT_MS = 15_000;
@@ -80,6 +83,7 @@ export interface TikTokLiveOptions {
   /** Pending WebSocket write bytes, 32 MiB by default. */
   maxBufferedBytes?: number;
   sessionCookie?: string;
+  signingProduct?: typeof PRODUCT.frontier | typeof PRODUCT.ws;
   userAgent?: string;
   roomId?: string;
   deviceId?: string;
@@ -103,6 +107,7 @@ export interface SignerLike {
 }
 
 interface ResolvedOptions {
+  signingProduct: typeof PRODUCT.frontier | typeof PRODUCT.ws;
   cookie: string;
   userAgent: string;
   deviceId: string;
@@ -151,8 +156,9 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
   #reconnectTimer: NodeJS.Timeout | null = null;
   #signer: SignerLike | null = null;
   #guestSession: Promise<void> | null = null;
+  #fallbackDeviceId?: string;
   #guestMode = false;
-  #guestRefreshAttempted = false;
+  #guestExpiresAt?: number;
   #connecting: Promise<ClientState> | null = null;
   #closing = false;
   #generation = 0;
@@ -178,6 +184,7 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
     this.uniqueId = String(uniqueId).replace(/^@/, '');
     this.roomId = options.roomId ?? '';
     this.#options = {
+      signingProduct: options.signingProduct ?? PRODUCT.frontier,
       cookie,
       userAgent: options.userAgent ?? USER_AGENT,
       deviceId: options.deviceId ?? '',
@@ -259,7 +266,13 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
   /// The promise prevents concurrent callers from bootstrapping two identities and keeps the
   /// in-memory jar stable across reconnects.
   async #ensureSession(generation: number): Promise<void> {
+    if (this.#guestMode && this.#guestExpiresAt !== undefined && Date.now() >= this.#guestExpiresAt) {
+      await this.#refreshGuestSession(generation);
+      return;
+    }
     if (this.#options.cookie) {
+      const jar = parseCookies(this.#options.cookie);
+      if (!jar.get('ttwid')?.trim()) throw new Error('LIVE requires a nonempty ttwid cookie');
       this.discovery.setCookie(this.#options.cookie);
       return;
     }
@@ -268,6 +281,7 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
       const pending = bootstrapGuestSession({ userAgent: this.#options.userAgent, signal: this.#connectAbort?.signal })
         .then((identity) => {
           this.#checkGeneration(generation);
+          this.#guestExpiresAt = identity.expiresAt;
           this.#options.cookie = identity.cookie;
           this.discovery.setCookie(identity.cookie);
         })
@@ -295,17 +309,27 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
     this.#signer = signer;
   }
 
-  /// A guest identity can expire while a long-lived socket is down. Replace the whole identity,
-  /// including the signer context, once; a deterministic refusal after that is terminal.
+  // Prepare both replacements before retiring the old signer. Only an explicit cookie
+  // deadline triggers this path. A transport close cannot establish session expiry.
   async #refreshGuestSession(generation: number): Promise<void> {
-    this.#guestSession = null;
-    this.#options.cookie = '';
-    // A signer this client created belongs to the old identity; give its context back.
+    const identity = await bootstrapGuestSession({ userAgent: this.#options.userAgent, signal: this.#connectAbort?.signal });
+    this.#checkGeneration(generation);
+    const signer = this.#options.signer ?? await Signer.create({
+      bundleSource: this.#options.bundleSource, bundlePath: this.#options.bundlePath,
+      bundleUrl: this.#options.bundleUrl, userAgent: this.#options.userAgent, cookie: identity.cookie,
+    });
+    try { this.#checkGeneration(generation); }
+    catch (error) {
+      if (signer !== this.#options.signer && signer instanceof Signer) signer.close();
+      throw error;
+    }
     const previous = this.#signer;
-    this.#signer = null;
+    this.#guestExpiresAt = identity.expiresAt;
+    this.#options.cookie = identity.cookie;
+    this.discovery.setCookie(identity.cookie);
+    this.#fallbackDeviceId = undefined;
+    this.#signer = signer;
     if (previous !== this.#options.signer && previous instanceof Signer) previous.close();
-    await this.#ensureSession(generation);
-    await this.#ensureSigner(generation);
   }
 
   /// Room, viewers, and whether the socket is up.
@@ -352,7 +376,8 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
     const config = socketConfig({
       roomId: this.roomId,
       deviceId:
-        this.#options.deviceId || jar.get('tt_webid_v2') || jar.get('tt_webid') || FALLBACK_DEVICE_ID,
+        this.#options.deviceId || jar.get('tt_webid_v2') || jar.get('tt_webid') ||
+        (this.#fallbackDeviceId ??= newDeviceId()),
       identity: this.#options.identity,
       socketHost: this.#options.socketHost,
     });
@@ -363,7 +388,7 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
     if (!signer) throw new Error('signer was not initialized');
     const url = signer.sign(
       `${config.socketHost}${PATH.wsReuseSupplement}?${query}`,
-      PRODUCT.ws,
+      this.#options.signingProduct,
     );
     this.#checkGeneration(generation);
 
@@ -436,7 +461,7 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
         this.#startHeartbeat(Number(config.heartbeatDuration));
         this.connected = true;
         this.#attempt = 0;
-        this.#guestRefreshAttempted = false;
+
         clearTimeout(timer);
         if (!settled) {
           settled = true;
@@ -469,7 +494,8 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
             settled = true;
             // A refusal at the handshake is not a network blip. Retrying the same identity just
             // repeats the refusal, so identify whether the caller supplied an account session.
-            const authenticated = parseCookies(this.#options.cookie).has('sessionid');
+            const jar = parseCookies(this.#options.cookie);
+            const authenticated = jar.get('sessionid') || jar.get('sessionid_ss');
             reject(
               authenticated
                 ? new HandshakeRejectedError(
@@ -614,27 +640,10 @@ export class TikTokLive extends EventEmitter<TikTokLiveEvents> {
       return;
     } catch (error) {
       if (this.#closing || generation !== this.#generation) return;
-      const refusal = isHandshakeRejected(error);
-      if (!refusal) {
-        this.#emitError(error);
-        if (!this.#closing) this.#scheduleReconnect();
-        return;
+      this.#emitError(error);
+      if (!this.#closing && !isHandshakeRejected(error) && !(error instanceof GuestSessionError)) {
+        this.#scheduleReconnect();
       }
-
-      // Never cycle a rejected identity. Automatic guest mode gets one fresh bootstrap and one
-      // fresh signer context; supplied/stored identities stop immediately on refusal.
-      if (this.#guestMode && !this.#guestRefreshAttempted && !this.#closing) {
-        this.#guestRefreshAttempted = true;
-        try {
-          await this.#refreshGuestSession(generation);
-          if (!this.#closing && generation === this.#generation) await this.connect();
-        } catch (refreshError) {
-          if (!this.#closing) this.#emitError(refreshError);
-        }
-        return;
-      }
-
-      if (!this.#closing) this.#emitError(error);
     }
   }
 

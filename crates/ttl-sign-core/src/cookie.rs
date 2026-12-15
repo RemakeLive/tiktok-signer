@@ -13,6 +13,8 @@ use std::fmt;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct CookieJar {
     entries: Vec<(String, String)>,
+    // Local metadata only. Never include Set-Cookie attributes in request headers.
+    ttwid_expires_at: Option<std::time::SystemTime>,
 }
 
 impl CookieJar {
@@ -42,6 +44,9 @@ impl CookieJar {
     pub fn set(&mut self, name: impl Into<String>, value: impl Into<String>) -> &mut Self {
         let name = name.into();
         let value = value.into();
+        if name == "ttwid" {
+            self.ttwid_expires_at = None;
+        }
         match self.entries.iter_mut().find(|(k, _)| *k == name) {
             Some(slot) => slot.1 = value,
             None => self.entries.push((name, value)),
@@ -57,6 +62,9 @@ impl CookieJar {
     }
 
     pub fn remove(&mut self, name: &str) {
+        if name == "ttwid" {
+            self.ttwid_expires_at = None;
+        }
         self.entries.retain(|(k, _)| k != name);
     }
 
@@ -76,6 +84,9 @@ impl CookieJar {
     pub fn merge(&mut self, other: &CookieJar) {
         for (k, v) in other.iter() {
             self.set(k, v);
+        }
+        if other.get("ttwid").is_some() {
+            self.ttwid_expires_at = other.ttwid_expires_at;
         }
     }
 
@@ -99,12 +110,37 @@ impl CookieJar {
             .join("; ")
     }
 
+    /// Record the server's expiry for the current ttwid. A plain Cookie header
+    /// has no lifetime information and is treated as having an unknown deadline.
+    pub fn set_ttwid_expiry(&mut self, deadline: std::time::SystemTime) {
+        if self.get("ttwid").is_some() {
+            self.ttwid_expires_at = Some(deadline);
+        }
+    }
+
+    pub fn ttwid_expired(&self) -> bool {
+        self.ttwid_expires_at
+            .is_some_and(|deadline| deadline <= std::time::SystemTime::now())
+    }
+
     /// Does the jar contain the cookies required by the WebSocket?
     ///
-    /// `msToken` is the anti-replay token and `tt-target-idc` selects the datacenter; without them
-    /// the WebSocket handshake is rejected even when the signature is valid.
+    /// Measured against the live service: a jar without a non-empty `ttwid` is refused
+    /// at handshake (immediate close 1006), guest or authenticated alike. `msToken` is
+    /// a signing artifact the signer injects; it is not a session requirement, so it
+    /// must not gate the socket here.
     pub fn has_required_for_ws(&self) -> bool {
-        self.get("msToken").is_some_and(|v| !v.is_empty())
+        !self.ttwid_expired() && self.get("ttwid").is_some_and(|v| !v.trim().is_empty())
+    }
+
+    /// Does the jar carry an exported account session?
+    ///
+    /// Either account marker excludes automatic guest replacement. Presence
+    /// alone cannot establish whether the upstream session is still valid.
+    pub fn is_authenticated(&self) -> bool {
+        ["sessionid", "sessionid_ss"]
+            .iter()
+            .any(|key| self.get(key).is_some_and(|value| !value.trim().is_empty()))
     }
 }
 
@@ -176,9 +212,37 @@ mod tests {
     }
 
     #[test]
-    fn detects_missing_mstoken() {
-        assert!(!CookieJar::parse("ttwid=x").has_required_for_ws());
-        assert!(CookieJar::parse("msToken=x").has_required_for_ws());
-        assert!(!CookieJar::parse("msToken=").has_required_for_ws());
+    fn detects_missing_ttwid() {
+        assert!(CookieJar::parse("ttwid=x").has_required_for_ws());
+        assert!(!CookieJar::parse("msToken=x").has_required_for_ws());
+        assert!(!CookieJar::parse("ttwid=").has_required_for_ws());
+        assert!(!CookieJar::parse("").has_required_for_ws());
+        assert!(CookieJar::parse("msToken=x; ttwid=y").has_required_for_ws());
     }
+
+    #[test]
+    fn authenticated_requires_a_nonempty_sessionid() {
+        assert!(CookieJar::parse("sessionid=abc; ttwid=d").is_authenticated());
+        assert!(CookieJar::parse("sessionid_ss=abc").is_authenticated());
+        assert!(!CookieJar::parse("sessionid=; sessionid_ss= ").is_authenticated());
+        let mut jar = CookieJar::new();
+        jar.set("ttwid", " ");
+        assert!(!jar.has_required_for_ws());
+        assert!(!CookieJar::parse("sessionid=").is_authenticated());
+        assert!(!CookieJar::parse("ttwid=abc").is_authenticated());
+        assert!(!CookieJar::new().is_authenticated());
+    }
+}
+
+#[test]
+fn expiry_is_local_and_replaced_together_with_ttwid() {
+    let mut old = CookieJar::parse("ttwid=old");
+    old.set_ttwid_expiry(std::time::UNIX_EPOCH);
+    assert!(!old.has_required_for_ws());
+    assert_eq!(old.to_cookie_string(), "ttwid=old");
+    let mut other = CookieJar::new();
+    other.merge(&old);
+    assert!(other.ttwid_expired());
+    other.set("ttwid", "next");
+    assert!(other.has_required_for_ws());
 }

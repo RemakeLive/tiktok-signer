@@ -107,3 +107,57 @@ TTL_SOAK_SECONDS=1800 cargo test -p ttl-live-native offline_callback_lifecycle_s
 The sampler deduplicates room IDs, retains the search context, and stops discovery on upstream errors. Capture byte and file quotas are bounded, with separate capacity reserved for emote evidence. Reports distinguish requested room counts from completed observations and expose missing evidence. Original payloads are not committed.
 
 This evidence establishes the repaired behavior for the observed real inputs and controlled failure cases. It does not assign meanings to undocumented fields, prove future TikTok compatibility, establish the general emote-index unit, or replace Android hardware/UI and cross-region testing. Those uncertainties remain explicit rather than being converted into successful assertions.
+
+## December 2026 replay
+
+On 2026-12-15 the same 364 retained batches from 100 rooms passed the Rust Full,
+Normalized, Schema and Raw checks. The sample contained 32 distinct methods and
+35 normalized inline emotes.
+
+| Decoder | Typed | Structural wire | Unsupported | Decode or limit failure |
+|---|---:|---:|---:|---:|
+| Signer `0545484` | 1,159 (85.47%) | 197 (14.53%) | 0 | 0 |
+| With Studio extensions | 1,356 (100%) | 0 | 0 | 0 |
+
+The earlier decoder included wire-only events in its normalized count. The new
+audit reports `raw_wire` separately, even when the per-method cardinality limit
+is reached. No methods went untracked and no wire events were truncated here.
+The [implementation record](docs/21-live-coverage-plan.md) identifies all eight
+methods behind the increase. Retention favored unusual events. The other 11,473
+historical observations were unavailable for replay. A separate
+[dispatch regression test](crates/ttl-live-events/tests/studio.rs) covers all
+37 method names from the 12,829 historical observations using empty messages.
+It tests the registry independently of payload compatibility.
+
+The independent Node comparison decoded all 1,356 protobuf messages and checked
+order, method, message ID and history. Of these, 866 also used the stable listener
+JSON contracts. The other 490 are available through `decodeWebcastEvent`.
+A typed message can still have unknown fields. These results say nothing about
+current upstream availability or creator permissions.
+
+The offline aggregate below requires the private retained batches. It prints only counts.
+
+```sh
+cargo build --locked --offline -p ttl-live-events --example audit-replay
+python3 - <<'PYTHON'
+import collections, json, pathlib, subprocess
+
+rooms = sorted(pathlib.Path(".local/live-room-scan-100-context").glob("room-*"))
+assert len(rooms) == 100
+totals = collections.Counter()
+statuses = collections.Counter()
+methods = set()
+for room in rooms:
+    result = json.loads(subprocess.check_output(["target/debug/examples/audit-replay", room]))
+    assert not result["batch_errors"] and result["representation_parity"] == "passed"
+    audit = result["audit"]
+    methods.update(audit["methods"])
+    statuses.update(audit["normalization"])
+    totals.update(batches=audit["batches"], events=audit["events"],
+                  untracked=audit["untracked_methods"], truncated=audit["truncated_wire"],
+                  emotes=sum(m["emotes"] for m in audit["methods"].values()))
+assert sum(statuses.values()) == totals["events"]
+print(dict(totals), len(methods), dict(statuses))
+assert statuses == {"normalized": 1356}
+PYTHON
+```

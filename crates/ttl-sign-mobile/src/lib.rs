@@ -223,6 +223,22 @@ impl MobileSigner {
         options_json: &str,
         capacity: usize,
     ) -> Result<Self, MobileError> {
+        use sha2::{Digest, Sha256};
+        let actual: String = Sha256::digest(bundle.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if actual != ttl_sign_core::PINNED_BUNDLE_SHA256 {
+            return Err(MobileError::Bundle("bundle SHA-256 mismatch".into()));
+        }
+        Self::start_worker(bundle, options_json, capacity)
+    }
+
+    fn start_worker(
+        bundle: &str,
+        options_json: &str,
+        capacity: usize,
+    ) -> Result<Self, MobileError> {
         if capacity == 0 || capacity > 65_536 {
             return Err(MobileError::Options(
                 "queue capacity must be 1..65536".into(),
@@ -496,12 +512,18 @@ mod tests {
 
     const QUEUE_BUNDLE: &str = "window.byted_acrawler={init:function(){},registerWsSigner:function(){let calls=0; return function(){return {'X-Gnarly':'fixture-'+(++calls)}}}};";
     #[test]
+    fn mobile_rejects_unpinned_scripts_before_loading() {
+        assert!(matches!(MobileSigner::new(QUEUE_BUNDLE, "{}"),
+            Err(MobileError::Bundle(message)) if message == "bundle SHA-256 mismatch"));
+    }
+
+    #[test]
     fn capacity_validation_and_repeated_drop_do_not_leave_workers() {
         for capacity in [0, 65_537] {
-            assert!(MobileSigner::with_capacity(QUEUE_BUNDLE, "{}", capacity).is_err());
+            assert!(MobileSigner::start_worker(QUEUE_BUNDLE, "{}", capacity).is_err());
         }
         for _ in 0..10 {
-            let signer = MobileSigner::with_capacity(QUEUE_BUNDLE, "{}", 1).unwrap();
+            let signer = MobileSigner::start_worker(QUEUE_BUNDLE, "{}", 1).unwrap();
             assert!(signer
                 .sign("wss://example.test/?a=1", Product::Ws)
                 .unwrap()
@@ -620,7 +642,7 @@ mod tests {
     #[test]
     fn a_wedged_bundle_is_interrupted_while_loading() {
         let started = std::time::Instant::now();
-        let error = MobileSigner::new("while (true) {}", r#"{"timeoutMs":200}"#)
+        let error = MobileSigner::start_worker("while (true) {}", r#"{"timeoutMs":200}"#, 64)
             .err()
             .expect("a wedged bundle must not open");
         assert!(matches!(error, MobileError::Bundle(_)), "{error:?}");
@@ -633,7 +655,7 @@ mod tests {
         let bundle = "window.byted_acrawler={init:function(){},registerWsSigner:function(){\
                       let calls = 0; return function(){ if (++calls > 1) { while (true) {} } \
                       return {'X-Gnarly':'ok'} }}};";
-        let signer = MobileSigner::new(bundle, r#"{"timeoutMs":300}"#).unwrap();
+        let signer = MobileSigner::start_worker(bundle, r#"{"timeoutMs":300}"#, 64).unwrap();
         assert!(signer
             .sign("wss://example.test/?a=1", Product::Ws)
             .unwrap()
@@ -652,8 +674,9 @@ mod tests {
     fn interrupt_stops_a_running_signature_from_another_thread() {
         let bundle = "window.byted_acrawler={init:function(){},registerWsSigner:function(){\
                       return function(){ while (true) {} }}};";
-        let signer =
-            std::sync::Arc::new(MobileSigner::new(bundle, r#"{"timeoutMs":60000}"#).unwrap());
+        let signer = std::sync::Arc::new(
+            MobileSigner::start_worker(bundle, r#"{"timeoutMs":60000}"#, 64).unwrap(),
+        );
         let busy = std::sync::Arc::clone(&signer);
         let started = std::time::Instant::now();
         let call = thread::spawn(move || busy.sign("wss://example.test/?a=1", Product::Ws));

@@ -18,6 +18,8 @@ jobs:
       - name: Install Node LIVE package dependencies
         working-directory: packages/tiktok-live
         run: npm ci
+      - name: Check shared signing bundle pins
+        run: node --test scripts/webmssdk-pins.test.mjs
       - name: Check Node LIVE package
         working-directory: packages/tiktok-live
         run: npm run check

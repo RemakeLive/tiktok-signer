@@ -19,7 +19,7 @@ import { UserSchema } from './gen/webcast/model/base/user_2_pb.js';
 import type { EmoteModel, EmoteWithIndex } from './gen/webcast/model/base/emoji_pb.js';
 import type { ImageModel } from './gen/webcast/model/base/messages_pb.js';
 import type { User } from './gen/webcast/model/base/user_2_pb.js';
-import type { Contributor } from './gen/webcast/model/message/messages_pb.js';
+import type { WebcastGiftMessage, Contributor } from './gen/webcast/model/message/messages_pb.js';
 import type {
   ChatEvent,
   EmoteChatEvent,
@@ -191,6 +191,14 @@ export function normalizeEmote(emote: EmoteModel | undefined, index?: number): L
   if (index !== undefined) normalized.index = index;
   if (emoteType !== 0) normalized.emoteType = emoteType;
   if (emote.packageId.length > 0) normalized.packageId = emote.packageId;
+  if (emote.uuid && utf8Length(emote.uuid) <= MAX_EMOTE_ID_LENGTH) normalized.uuid = emote.uuid;
+  if (emote.auditStatus) normalized.auditStatus = emote.auditStatus;
+  if (emote.emoteScene) normalized.emoteScene = emote.emoteScene;
+  const image = emote.image;
+  if (image?.height) normalized.imageHeight = image.height;
+  if (image?.width) normalized.imageWidth = image.width;
+  if (image?.uri && utf8Length(image.uri) <= MAX_EMOTE_URL_LENGTH) normalized.imageUri = image.uri;
+  if (image?.isAnimated) normalized.imageIsAnimated = true;
   return normalized;
 }
 
@@ -309,6 +317,7 @@ const NORMALIZE: Record<string, Normalizer> = {
     // fall back rather than failing: a gift with no name is still a gift.
     return {
       type: EVENT.gift,
+      ...giftMetadata(message),
       user: normalizeUser(message.user),
       toUser: normalizeUser(message.toUser),
       giftId: asId(message.giftId),
@@ -385,11 +394,106 @@ export function decodeEvent(method: typeof METHOD.social, payload: Uint8Array): 
 export function decodeEvent(method: typeof METHOD.roomUser, payload: Uint8Array): RoomUserEvent | UnknownEvent;
 export function decodeEvent(method: string, payload: Uint8Array): LiveEvent;
 export function decodeEvent(method: string, payload: Uint8Array): LiveEvent {
-  const normalize = Object.hasOwn(NORMALIZE, method) ? NORMALIZE[method] : undefined;
+  const name = method === 'WebcastDiggMessage' ? METHOD.like : method;
+  const normalize = Object.hasOwn(NORMALIZE, name) ? NORMALIZE[name] : undefined;
   if (!normalize) return { type: EVENT.unknown, method, payload };
   try {
     return { ...normalize(payload), method };
   } catch {
     return { type: EVENT.unknown, method, payload };
   }
+}
+
+// Omit absent metadata even for consumers validating the object before JSON serialization.
+function defined<T extends object>(value: T): T {
+  for (const key of Object.keys(value) as (keyof T)[]) {
+    if (value[key] === undefined) delete value[key];
+  }
+  return value;
+}
+
+function displayText(text: NonNullable<WebcastGiftMessage['trayDisplayText']>): string {
+  return text.defaultPattern || text.pieces.slice(0, 64).map(piece => piece.stringValue).join('');
+}
+
+// Mirror Rust's gift summaries. Keep 64-bit values as decimal strings, including
+// IDs inside effect lists. No downloads or interpretation of scheme links here.
+function giftMetadata(m: WebcastGiftMessage): Partial<Omit<GiftEvent, 'method' | 'type'>> {
+  const result: Partial<GiftEvent> = {};
+  const detail = m.gift;
+  if (detail?.type) result.giftType = detail.type;
+  if (detail?.duration) result.duration = detail.duration;
+  if (detail?.primaryEffectId) result.primaryEffectId = String(detail.primaryEffectId);
+  if (m.colorId) result.colorId = String(m.colorId);
+  const effectId = detail?.colorInfos.find(c => c.colorId === m.colorId)?.colorEffectId || detail?.primaryEffectId;
+  if (effectId) result.colorEffectId = String(effectId);
+  if (m.groupCount > 0) result.groupCount = m.groupCount;
+  if (m.fanTicketCount > 0) result.fanTicketCount = m.fanTicketCount;
+  if (m.isFirstSent) result.isFirstSent = true;
+  if (m.displayDurationMs) result.displayDurationMs = String(m.displayDurationMs);
+  if (m.trayDisplayText) result.trayDisplayText = displayText(m.trayDisplayText);
+  const tray = m.trayInfo;
+  const url = (resource?: { urlList: string[] }) => resource?.urlList.find(candidate => sanitizeImageUrl(candidate));
+  if (tray) {
+    result.tray = defined({
+      canMirror: tray.canMirror,
+      trayDynamicImgUrl: url(tray.trayDynamicImg),
+      trayNormalBgImgUrl: url(tray.trayNormalBgImg),
+      traySmallBgImgUrl: url(tray.traySmallBgImg),
+      rightTagBgImgUrl: url(tray.rightTagBgImg),
+      trayNormalBgColor: tray.trayNormalBgColor.slice(0, 8),
+      traySmallBgColor: tray.traySmallBgColor.slice(0, 8),
+      rightTagBgColor: tray.rightTagBgColor.slice(0, 8),
+      rightTagText: tray.rightTagText ? displayText(tray.rightTagText) : '',
+      trayNameTextColor: tray.trayNameTextColor,
+      trayDescTextColor: tray.trayDescTextColor,
+      rightTagJumpSchema: tray.rightTagJumpSchema,
+      giftTrayJumpSchema: tray.giftTrayJumpSchema,
+    });
+  }
+  const match = m.matchInfo;
+  if (match) result.matchInfo = {
+    critical: String(match.critical), effectCardInUse: match.effectCardInUse,
+    multiplierType: match.multiplierType, multiplierValue: String(match.multiplierValue),
+  };
+  const a = m.asset;
+  const digest = (value: string) => /^[0-9a-fA-F]{32}$/.test(value) ? value : undefined;
+  if (a) {
+    result.giftAsset = defined({
+      resourceUri: a.resourceUri && utf8Length(a.resourceUri) <= MAX_EMOTE_URL_LENGTH ? a.resourceUri : undefined,
+      resourceUrl: url(a.resourceUrl), md5: digest(a.md5), size: String(a.size), resourceType: a.resourceType,
+      giftDuration: a.lokiContent?.giftDuration ? String(a.lokiContent.giftDuration) : undefined,
+      videoResourceCount: a.videoResourceList.length,
+      videoResources: a.videoResourceList.slice(0, 8).map(video => defined({
+        typeName: video.videoTypeName, url: url(video.videoUrl), md5: digest(video.videoMd5),
+      })),
+    });
+  }
+  const ids = (values: bigint[] = []) => values.slice(0, 32).map(String);
+  const streamSummary = (stream?: { basicAssetId: bigint; extraAssetIds: bigint[] }) => ({
+    streamBasicAssetId: stream?.basicAssetId ? String(stream.basicAssetId) : undefined,
+    streamExtraAssetIdCount: stream?.extraAssetIds.length ?? 0,
+    streamExtraAssetIds: ids(stream?.extraAssetIds),
+  });
+  const bundle = m.assetBundle;
+  if (bundle) result.assetBundle = defined({
+    assetCount: bundle.assets.length,
+    prefabEffectIdCount: bundle.prefabBundle?.prefabEffectIds.length ?? 0,
+    prefabEffectIds: ids(bundle.prefabBundle?.prefabEffectIds),
+    ...streamSummary(bundle.streamEffectSpec),
+  });
+  if (m.giftEffect) {
+    const specs = m.giftEffect.specs;
+    result.giftEffect = defined({
+      assetCount: m.giftEffect.assets.length, hasSpecs: !!specs,
+      prefabTemplateAssetId: specs?.prefab?.templateAssetId ? String(specs.prefab.templateAssetId) : undefined,
+      prefabAssetIdCount: specs?.prefab?.prefabAssetIds.length ?? 0,
+      prefabAssetIds: ids(specs?.prefab?.prefabAssetIds),
+      lynxAssetIdCount: specs?.lynx?.assetIds.length ?? 0,
+      lynxAssetIds: ids(specs?.lynx?.assetIds),
+      hasCrossScreenSticker: !!specs?.crossScreenSticker, hasSerialSpec: !!specs?.serialSpec,
+      ...streamSummary(specs?.streamEffectSpec),
+    });
+  }
+  return result;
 }

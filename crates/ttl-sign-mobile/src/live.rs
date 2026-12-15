@@ -31,10 +31,79 @@ pub struct LiveClient {
     worker: Option<thread::JoinHandle<()>>,
     callback_thread: Arc<Mutex<Option<thread::ThreadId>>>,
 }
-struct Signer(Arc<MobileSigner>);
+/// Optional host-owned guest renewal. Supply a jar with a server-provided
+/// ttwid deadline via CookieJar::set_ttwid_expiry. No HTTP stack is required.
+pub type GuestProvider = Arc<dyn Fn() -> ttl_live_core::RefreshFuture<'static> + Send + Sync>;
+
+struct Renewal {
+    provider: GuestProvider,
+    bundle: Arc<str>,
+    options: serde_json::Value,
+}
+
+struct Signer {
+    engine: Mutex<Arc<MobileSigner>>,
+    renewal: Option<Renewal>,
+}
+
+fn live_options(options: &str, cookies: &CookieJar) -> Result<serde_json::Value, MobileError> {
+    let mut options: serde_json::Value = serde_json::from_str(options)
+        .map_err(|_| MobileError::Options("expected JSON options".into()))?;
+    let object = options
+        .as_object_mut()
+        .ok_or_else(|| MobileError::Options("expected an options object".into()))?;
+    object.insert("cookie".into(), cookies.to_cookie_string().into());
+    Ok(options)
+}
+
 impl ttl_live_core::SocketSigner for Signer {
     fn sign<'a>(&'a self, url: &'a str) -> ttl_live_core::SignFuture<'a> {
-        Box::pin(async move { self.0.sign_async(url, Product::Ws).await.map_err(|_| ()) })
+        Box::pin(async move {
+            let engine = self
+                .engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            engine
+                .sign_async(url, Product::Frontier)
+                .await
+                .map_err(|_| ttl_live_core::SignError::Other("mobile signing failed".into()))
+        })
+    }
+    fn is_guest(&self) -> bool {
+        self.renewal.is_some()
+    }
+    fn refresh_identity(&self) -> ttl_live_core::RefreshFuture<'_> {
+        Box::pin(async move {
+            let renewal = self.renewal.as_ref()?;
+            let fresh =
+                tokio::time::timeout(std::time::Duration::from_secs(15), (renewal.provider)())
+                    .await
+                    .ok()??;
+            if fresh.cookies.is_authenticated() || !fresh.cookies.has_required_for_ws() {
+                return None;
+            }
+            let mut options = renewal.options.clone();
+            let object = options.as_object_mut()?;
+            for key in ["xmst", "stored_token", "storedToken"] {
+                object.remove(key);
+            }
+            object.insert("cookie".into(), fresh.cookies.to_cookie_string().into());
+            let bundle = renewal.bundle.clone();
+            let (send, receive) = tokio::sync::oneshot::channel();
+            thread::Builder::new()
+                .name("ttl-mobile-prepare".into())
+                .spawn(move || {
+                    let _ = send.send(MobileSigner::new(&bundle, &options.to_string()));
+                })
+                .ok()?;
+            let engine = receive.await.ok()?.ok()?;
+            if fresh.cookies.ttwid_expired() {
+                return None;
+            }
+            *self.engine.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(engine);
+            Some(fresh)
+        })
     }
 }
 #[derive(Clone)]
@@ -111,13 +180,68 @@ impl LiveClient {
         max_attempts: u32,
         sink: impl LiveSink,
     ) -> Result<Self, MobileError> {
-        let cookies = CookieJar::parse(cookie_header);
-        if cookies.is_empty() {
-            return Err(MobileError::Sign(
-                "the handshake needs guest cookies; an empty jar is refused".into(),
+        Self::start(
+            bundle,
+            options_json,
+            room_id,
+            CookieJar::parse(cookie_header),
+            max_attempts,
+            sink,
+            None,
+        )
+    }
+
+    /// Start a guest-only client whose host can renew its cookie at expiry.
+    /// Account sessions and plain JNI headers use connect_with_retry instead.
+    pub fn connect_guest(
+        bundle: &str,
+        options_json: &str,
+        room_id: &str,
+        cookies: CookieJar,
+        max_attempts: u32,
+        sink: impl LiveSink,
+        provider: GuestProvider,
+    ) -> Result<Self, MobileError> {
+        if cookies.is_authenticated() {
+            return Err(MobileError::Options(
+                "guest renewal cannot replace an account session".into(),
             ));
         }
-        let signer = Signer(Arc::new(MobileSigner::new(bundle, options_json)?));
+        Self::start(
+            bundle,
+            options_json,
+            room_id,
+            cookies,
+            max_attempts,
+            sink,
+            Some(provider),
+        )
+    }
+
+    fn start(
+        bundle: &str,
+        options_json: &str,
+        room_id: &str,
+        cookies: CookieJar,
+        max_attempts: u32,
+        sink: impl LiveSink,
+        provider: Option<GuestProvider>,
+    ) -> Result<Self, MobileError> {
+        if !cookies.has_required_for_ws() {
+            return Err(MobileError::Sign(
+                "the handshake requires a nonempty ttwid".into(),
+            ));
+        }
+        let options = live_options(options_json, &cookies)?;
+        let engine = MobileSigner::new(bundle, &options.to_string())?;
+        let signer = Signer {
+            engine: Mutex::new(Arc::new(engine)),
+            renewal: provider.map(|provider| Renewal {
+                provider,
+                bundle: bundle.into(),
+                options,
+            }),
+        };
         let (stop, rx) = watch::channel(false);
         let room = room_id.to_owned();
         let callback_thread = Arc::new(Mutex::new(None));
@@ -245,7 +369,7 @@ mod tests {
             nickname: "Ay".into(),
             unique_id: "ay".into(),
             sec_uid: String::new(),
-            avatar_url: None,
+            ..EventUser::default()
         }
     }
 
@@ -323,4 +447,13 @@ mod tests {
             "an empty jar must fail before the bundle is read"
         );
     }
+}
+
+#[test]
+fn live_signer_and_socket_use_one_cookie_snapshot() {
+    let jar = CookieJar::parse("ttwid=active");
+    let options = live_options(r#"{"cookie":"ttwid=stale","timeoutMs":1000}"#, &jar).unwrap();
+    assert_eq!(options["cookie"], "ttwid=active");
+    assert_eq!(options["timeoutMs"], 1000);
+    assert!(live_options("[]", &jar).is_err());
 }

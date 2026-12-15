@@ -15,6 +15,15 @@
 //! - [`gift_streak`] — collapses a burst of gift messages into one gift with its true total.
 //! - [`uri`] — escapes a signed socket URI so a Rust HTTP client can parse it.
 
+/// SHA-256 of the pinned signing bundle (webmssdk 1.0.0.388).
+///
+/// Recorded in `fixtures/research/pinned-signatures-1.0.0.388.json`, whose V8
+/// signatures the parity test reproduces. Construction fails closed on any
+/// other digest: a rotated bundle must be re-recorded deliberately, never
+/// picked up silently.
+pub const PINNED_BUNDLE_SHA256: &str =
+    "dee22566273d398e074df6db40f39cfd827f6b8efd6fc382de03c44c501299ac";
+
 pub mod backend;
 pub mod cookie;
 pub mod gift_streak;

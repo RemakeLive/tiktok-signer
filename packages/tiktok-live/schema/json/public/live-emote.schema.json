@@ -17,7 +17,14 @@
       "description": "Raw EmoteWithIndex.index. Its unit is not confirmed, so it is preserved unmodified and never used to slice text."
     },
     "emoteType": { "type": "integer", "description": "Raw EmoteModel.emote_type enum value when non-zero." },
-    "packageId": { "type": "string", "description": "Original package identifier for creator-specific or custom emotes." }
+    "packageId": { "type": "string", "description": "Original package identifier for creator-specific or custom emotes." },
+    "uuid": { "type": "string" },
+    "auditStatus": { "type": "integer" },
+    "emoteScene": { "type": "integer" },
+    "imageHeight": { "type": "integer" },
+    "imageWidth": { "type": "integer" },
+    "imageUri": { "type": "string" },
+    "imageIsAnimated": { "type": "boolean" }
   },
   "required": ["id"],
   "additionalProperties": false

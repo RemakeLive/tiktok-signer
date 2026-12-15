@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::studio::*;
 use crate::user::EventUser;
 
 /// Upper bound on the emotes carried by a single event. A chat comment can only
@@ -150,6 +151,18 @@ pub const MAX_OEC_REFRESH_LIVE_BAG_TYPES_PER_EVENT: usize = 32;
 /// live-shopping summary.
 pub const MAX_OEC_V2_ACTIONS_PER_EVENT: usize = 32;
 
+/// Upper bound on the spots carried by one cohost/competition layout update.
+pub const MAX_COHOST_LAYOUT_SPOTS_PER_EVENT: usize = 32;
+
+/// Upper bound on the video resources summarised from one gift asset.
+pub const MAX_GIFT_VIDEO_RESOURCES_PER_EVENT: usize = 8;
+
+/// Upper bound on each id list summarised from a gift asset bundle/effect.
+pub const MAX_GIFT_ASSET_IDS_PER_EVENT: usize = 32;
+
+/// Upper bound on each colour list summarised from a gift tray.
+pub const MAX_GIFT_TRAY_COLORS_PER_EVENT: usize = 8;
+
 /// Upper bound on pieces read from one `Text` block when extracting its string
 /// form. Pieces past the cap are ignored; the text is never truncated into a
 /// misleading shorter value silently — see the normaliser's docs.
@@ -203,6 +216,34 @@ pub struct LiveEmote {
     /// custom emote packages).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_id: Option<String>,
+
+    /// `EmoteModel.uuid` (field 4) when non-empty and within length bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+
+    /// Raw `EmoteModel.audit_status` enum value; omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_status: Option<i32>,
+
+    /// Raw `EmoteModel.emote_scene` enum value; omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emote_scene: Option<i32>,
+
+    /// `ImageModel.height` (emote image field 3); omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_height: Option<i32>,
+
+    /// `ImageModel.width` (emote image field 4); omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_width: Option<i32>,
+
+    /// `ImageModel.uri` (emote image field 2) when non-empty and bounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_uri: Option<String>,
+
+    /// `ImageModel.is_animated` (emote image field 9); `Some(true)` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_is_animated: Option<bool>,
 }
 
 /// A live comment.
@@ -235,8 +276,131 @@ pub struct EmoteChatEvent {
     pub emotes: Vec<LiveEmote>,
 }
 
+/// One video rendition summarised from a gift asset's
+/// `video_resource_list` (`AssetsModel` field 30). URLs are the first
+/// validated absolute `http(s)` entry of the rendition's `video_url`;
+/// `md5` is kept only when it is a 32-char hex string.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiftVideoResourceSummary {
+    pub type_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+}
+
+/// Bounded summary of a gift asset (`WebcastGiftMessage.asset`, field 37,
+/// `gift.assets.AssetsModel`). Only validated links are exposed: the first
+/// absolute `http(s)` URL of `resource_url.url_list`, an `md5` kept only as
+/// 32-char hex, and video renditions capped at
+/// [`MAX_GIFT_VIDEO_RESOURCES_PER_EVENT`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiftAssetSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+    pub resource_type: i32,
+    pub size: i64,
+    /// `loki_content.gift_duration` when a loki block carries a non-zero one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift_duration: Option<i64>,
+    /// Total renditions on the wire, before capping `video_resources`.
+    pub video_resource_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_resources: Vec<GiftVideoResourceSummary>,
+}
+
+/// Bounded id summary of a gift `asset_bundle` (field 52). Embedded assets
+/// are counted, not expanded; prefab/stream ids are capped at
+/// [`MAX_GIFT_ASSET_IDS_PER_EVENT`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiftAssetBundleSummary {
+    pub asset_count: u64,
+    pub prefab_effect_id_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefab_effect_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_basic_asset_id: Option<i64>,
+    pub stream_extra_asset_id_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stream_extra_asset_ids: Vec<i64>,
+}
+
+/// Bounded id summary of a gift `gift_effect` (field 100). Embedded assets
+/// are counted, not expanded; spec id lists are capped at
+/// [`MAX_GIFT_ASSET_IDS_PER_EVENT`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiftEffectSummary {
+    pub asset_count: u64,
+    pub has_specs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab_template_asset_id: Option<i64>,
+    pub prefab_asset_id_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefab_asset_ids: Vec<i64>,
+    pub lynx_asset_id_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lynx_asset_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_basic_asset_id: Option<i64>,
+    pub stream_extra_asset_id_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stream_extra_asset_ids: Vec<i64>,
+    pub has_cross_screen_sticker: bool,
+    pub has_serial_spec: bool,
+}
+
+/// Bounded summary of a gift tray (`tray_info`, field 21). Image fields
+/// carry the first non-empty URL of each `ImageModel` (loose rule, as for
+/// gift artwork); colour lists are capped at
+/// [`MAX_GIFT_TRAY_COLORS_PER_EVENT`]. Jump schemas are verbatim and are
+/// never fetched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiftTraySummary {
+    pub can_mirror: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_dynamic_img_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_normal_bg_img_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_small_bg_img_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_tag_bg_img_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tray_normal_bg_color: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tray_small_bg_color: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub right_tag_bg_color: Vec<String>,
+    /// Best-effort string form of `right_tag_text`.
+    pub right_tag_text: String,
+    pub tray_name_text_color: String,
+    pub tray_desc_text_color: String,
+    pub right_tag_jump_schema: String,
+    pub gift_tray_jump_schema: String,
+}
+
+/// Bounded summary of a gift `match_info` block (field 33). Its presence
+/// (`Some`) is the match marker consumers key combo streaks on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiftMatchInfoSummary {
+    pub critical: i64,
+    pub effect_card_in_use: bool,
+    /// Raw `multiplier_type` enum value.
+    pub multiplier_type: i32,
+    pub multiplier_value: i64,
+}
+
 /// A gift send. TikTok streams repeated gifts as a burst of messages sharing a
 /// `group_id`; `repeat_end` marks the final one, which carries the true total.
+///
+/// Every field after `gift_image_url` is additive: `serde(default,
+/// skip_serializing_if)` keeps the historical JSON byte-for-byte unchanged
+/// when the wire carried none of it (the common repeat case). Proto3 scalars
+/// use `Option` so an absent field is omitted instead of asserted as zero.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GiftEvent {
     pub user: EventUser,
@@ -251,6 +415,56 @@ pub struct GiftEvent {
     /// `icon`, then `preview_image`). Absent on repeat messages whose detail
     /// block TikTok omits.
     pub gift_image_url: Option<String>,
+    /// `Gift.type` (detail field 11): the render dispatch key (1 small,
+    /// 2 big/video, 4 face, 22 music). Omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift_type: Option<i32>,
+    /// `Gift.duration` (detail field 4), raw; omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<i32>,
+    /// `Gift.primary_effect_id` (detail field 14); omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_effect_id: Option<i64>,
+    /// Top-level `color_id` (field 24); omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_id: Option<i64>,
+    /// Resolved effect id: `color_infos.find(color_id).color_effect_id`,
+    /// falling back to `primary_effect_id`; omitted when the result is zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_effect_id: Option<i64>,
+    /// Recipient `to_user` (field 8), when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_user: Option<EventUser>,
+    /// `group_count` (field 4), clamped to unsigned; omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_count: Option<u64>,
+    /// `fan_ticket_count` (field 3), clamped to unsigned; omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_ticket_count: Option<u64>,
+    /// `is_first_sent` (field 25); `Some(true)` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_first_sent: Option<bool>,
+    /// `display_duration_ms` (field 49), raw; omitted when zero/absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_duration_ms: Option<i64>,
+    /// Best-effort string form of `tray_display_text` (field 19), when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_display_text: Option<String>,
+    /// `tray_info` (field 21) summary, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray: Option<GiftTraySummary>,
+    /// `match_info` (field 33) summary, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_info: Option<GiftMatchInfoSummary>,
+    /// `asset` (field 37) summary, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift_asset: Option<GiftAssetSummary>,
+    /// `asset_bundle` (field 52) id summary, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_bundle: Option<GiftAssetBundleSummary>,
+    /// `gift_effect` (field 100) id summary, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift_effect: Option<GiftEffectSummary>,
 }
 
 /// A like burst. `count` is this batch, `total` the room-wide running total.
@@ -1786,10 +2000,60 @@ pub struct BattleTeamResultSummary {
     pub team_users: Vec<BattleTeamUserSummary>,
 }
 
+/// One league-badge row of a [`LinkMicBattleEvent`], from the
+/// `league_info_map` (`GiftGalleryBadgeInfo`). Sections are flattened to
+/// presence, should-show flags, first icon URLs and display-text contents.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleLeagueInfoSummary {
+    /// Map key; kept signed.
+    pub key: i64,
+    pub league_name: String,
+    pub background_color: String,
+    pub separator_color: String,
+    pub dark_mode_background_color: String,
+    pub schema: String,
+    pub has_league_info: bool,
+    pub league_should_show: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub league_icon_url: Option<String>,
+    pub league_display_text: String,
+    pub has_gallery_info: bool,
+    pub gallery_should_show: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery_icon_url: Option<String>,
+    pub gallery_display_text: String,
+}
+
+/// One league-score row of a [`LinkMicBattleEvent`], from the
+/// `league_score_info_map` (`LeagueScoreInfo`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleLeagueScoreSummary {
+    /// Map key; kept signed.
+    pub key: i64,
+    /// `estimated_score`, clamped to unsigned.
+    pub estimated_score: u64,
+    pub is_opt_out: bool,
+    pub is_activity_period: bool,
+    pub class_opt_out: bool,
+    /// Raw `match_theme`; kept as the wire value.
+    pub match_theme: i32,
+    /// Best-effort string form of `content_text`.
+    pub content_text: String,
+    /// Best-effort string form of `content_text_open`.
+    pub content_text_open: String,
+    /// First usable URL from `left_icon`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_icon_url: Option<String>,
+    /// First usable URL from `right_icon`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_icon_url: Option<String>,
+    pub right_schema_jump_link: String,
+}
+
 /// A link-microphone battle (`WebcastLinkMicBattle`): battle lifecycle
 /// actions (invite/open/finish/...) with army and result summaries.
 ///
-/// Bounded summary only — the battle schema is large, so the league maps,
+/// Bounded summary only — the battle schema is large, so the
 /// AB-test settings, punish/theme/layout detail, gift-permission detail
 /// beyond the flattened rows, and the `tracking_extra` map are not
 /// modelled and remain in the raw envelope. Every top-level list is
@@ -1837,6 +2101,12 @@ pub struct LinkMicBattleEvent {
     /// `team_armies` summaries, capped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_armies: Vec<BattleTeamArmySummary>,
+    /// `league_info_map` entries, sorted by key and capped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub league_infos: Vec<BattleLeagueInfoSummary>,
+    /// `league_score_info_map` entries, sorted by key and capped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub league_score_infos: Vec<BattleLeagueScoreSummary>,
 }
 
 /// A link-microphone battle item card (`WebcastLinkMicBattleItemCard`):
@@ -3420,6 +3690,101 @@ pub struct OecLiveShoppingEvent {
     pub oec_live_shopping_message_v2: Option<OecLiveShoppingV2Summary>,
 }
 
+/// A system message (`WebcastSystemMessage`): a single free-form text line.
+/// There is no nested `User`, so [`LiveEvent::user`] is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemEvent {
+    pub message: String,
+}
+
+/// Bounded summary of a cross-room layout block (`linkmic.common.LayoutData`),
+/// shared by the cohost-layout and competition events. Spots are capped at
+/// [`MAX_COHOST_LAYOUT_SPOTS_PER_EVENT`]; `spot_count` is the wire total.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossRoomLayoutSummary {
+    /// `layout`, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LinkStateLayoutSummary>,
+    pub spot_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spots: Vec<LinkStateSpot>,
+    /// Raw `version`; kept signed.
+    pub version: i64,
+    /// Raw `group_channel_id`; kept signed.
+    pub group_channel_id: i64,
+    /// Number of `ui_pos` identities on the wire.
+    pub ui_position_count: u64,
+}
+
+/// A cohost layout update (`WebcastCohostLayoutUpdateMessage`, vendored
+/// descriptor). Bounded summary only: the cross-room layout is summarised
+/// as [`CrossRoomLayoutSummary`] and the toast text through the shared
+/// best-effort `Text` helper. [`LiveEvent::user`] is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CohostLayoutUpdateEvent {
+    /// `cross_room_layout`, when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_room_layout: Option<CrossRoomLayoutSummary>,
+    /// Best-effort string form of `toast_display_text`.
+    pub toast_display_text: String,
+}
+
+/// A battle gameplay update (`WebcastBattleGameplayMessage`, vendored
+/// descriptor): PK modifiers (Ice Showdown / Goofy / Challenge). The
+/// vendored nested blocks carry no inner fields yet, so only their
+/// presence is reported; inner detail remains in the raw envelope.
+/// Enum-shaped codes stay raw and [`LiveEvent::user`] is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleGameplayEvent {
+    pub battle_id: i64,
+    /// Raw `gameplay_type`; kept as the wire value.
+    pub gameplay_type: i32,
+    /// Raw `update_type`; kept as the wire value.
+    pub update_type: i32,
+    pub has_ice_showdown_info: bool,
+    pub is_match_challenge: bool,
+    pub has_goofy_effect_info: bool,
+    pub has_challenge_info: bool,
+}
+
+/// A competition update (`WebcastCompetitionMessage`, vendored descriptor;
+/// *Take the Stage* turn-based competitions). `content_block` is the
+/// snake-case wire name of the one `content` oneof field present
+/// (100 `initiate` .. 110 `beans_avatar`; middle names are vendored
+/// placeholders). The vendored content blocks carry no inner fields yet,
+/// so only presence is reported. [`LiveEvent::user`] is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompetitionEvent {
+    /// Raw `type`; kept as the wire value (renamed off the Rust keyword).
+    pub competition_type: i32,
+    pub has_biz_common: bool,
+    /// Snake-case wire field name of the present oneof block, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_block: Option<String>,
+    /// Field number (100..=110) of the present oneof block, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_field_number: Option<i32>,
+    /// `cross_room_layout` (field 200), when sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_room_layout: Option<CrossRoomLayoutSummary>,
+}
+
+/// A competition contributor update
+/// (`WebcastCompetitionContributorMessage`, vendored descriptor). The
+/// vendored `competition`/`team_infos` blocks carry no inner fields yet,
+/// so only presence and the team count are reported.
+/// [`LiveEvent::user`] is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompetitionContributorEvent {
+    /// Raw `battle_type`; kept as the wire value.
+    pub battle_type: i32,
+    /// Raw `channel`; kept signed.
+    pub channel: i64,
+    pub has_competition: bool,
+    /// Number of `team_infos` on the wire.
+    pub team_info_count: u64,
+}
+
 /// The stable, listener-facing event API.
 ///
 /// This type never exposes generated Prost structs, so the schema version can
@@ -3434,7 +3799,8 @@ pub enum LiveEvent {
     Chat(ChatEvent),
     /// A standalone `WebcastEmoteChatMessage`. Serialises as `type: "emote_chat"`.
     EmoteChat(EmoteChatEvent),
-    Gift(GiftEvent),
+    /// Boxed to keep the enum small (the additive asset summaries are large).
+    Gift(Box<GiftEvent>),
     Like(LikeEvent),
     Member(MemberEvent),
     Social(SocialEvent),
@@ -3549,6 +3915,30 @@ pub enum LiveEvent {
     /// An OEC live-shopping event (`WebcastOecLiveShoppingMessage`).
     /// Boxed to keep the enum small (the summary struct is large).
     OecLiveShopping(Box<OecLiveShoppingEvent>),
+    CommentTray(CommentTrayEvent),
+    GameServerFeature(GameServerFeatureEvent),
+    UpdateShareRevenueNotice(UpdateShareRevenueNoticeEvent),
+    PrivilegeAdvance(Box<PrivilegeAdvanceEvent>),
+    AiSummary(AiSummaryEvent),
+    HostBoard(HostBoardEvent),
+    HotRoom(HotRoomEvent),
+    StreamStatus(StreamStatusEvent),
+    GiftGallery(Box<GiftGalleryEvent>),
+    Fans(FansEvent),
+    AnchorToolModification(AnchorToolModificationEvent),
+    GameGuessPinCard(GameGuessPinCardEvent),
+    GameGuessToast(GameGuessToastEvent),
+    GameGuessWidgets(GameGuessWidgetsEvent),
+    /// A system message (`WebcastSystemMessage`).
+    System(SystemEvent),
+    /// A cohost layout update (`WebcastCohostLayoutUpdateMessage`).
+    CohostLayoutUpdate(CohostLayoutUpdateEvent),
+    /// A battle gameplay update (`WebcastBattleGameplayMessage`).
+    BattleGameplay(BattleGameplayEvent),
+    /// A competition update (`WebcastCompetitionMessage`).
+    Competition(CompetitionEvent),
+    /// A competition contributor update (`WebcastCompetitionContributorMessage`).
+    CompetitionContributor(CompetitionContributorEvent),
     /// A method with no descriptor in the pinned schema, retained structurally.
     ///
     /// `fields` are the top-level protobuf fields in wire order with bounded
@@ -3641,6 +4031,25 @@ impl LiveEvent {
             Self::SubPinEvent(_) => crate::method::SUB_PIN_EVENT,
             Self::Toast(_) => crate::method::TOAST,
             Self::OecLiveShopping(_) => crate::method::OEC_LIVE_SHOPPING,
+            Self::CommentTray(_) => crate::method::COMMENT_TRAY,
+            Self::GameServerFeature(_) => crate::method::GAME_SERVER_FEATURE,
+            Self::UpdateShareRevenueNotice(_) => crate::method::UPDATE_SHARE_REVENUE_NOTICE,
+            Self::PrivilegeAdvance(_) => crate::method::PRIVILEGE_ADVANCE,
+            Self::AiSummary(_) => crate::method::AI_SUMMARY,
+            Self::HostBoard(_) => crate::method::HOST_BOARD,
+            Self::HotRoom(_) => crate::method::HOT_ROOM,
+            Self::StreamStatus(_) => crate::method::STREAM_STATUS,
+            Self::GiftGallery(_) => crate::method::GIFT_GALLERY,
+            Self::Fans(_) => crate::method::FANS_EVENT,
+            Self::AnchorToolModification(_) => crate::method::ANCHOR_TOOL_MODIFICATION,
+            Self::GameGuessPinCard(_) => crate::method::GAME_GUESS_PIN_CARD,
+            Self::GameGuessToast(_) => crate::method::GAME_GUESS_TOAST,
+            Self::GameGuessWidgets(_) => crate::method::GAME_GUESS_WIDGETS,
+            Self::System(_) => crate::method::SYSTEM,
+            Self::CohostLayoutUpdate(_) => crate::method::COHOST_LAYOUT_UPDATE,
+            Self::BattleGameplay(_) => crate::method::BATTLE_GAMEPLAY,
+            Self::Competition(_) => crate::method::COMPETITION,
+            Self::CompetitionContributor(_) => crate::method::COMPETITION_CONTRIBUTOR,
             Self::Wire { method, .. } => method,
             Self::Unknown { method, .. } => method,
         }
@@ -3649,6 +4058,9 @@ impl LiveEvent {
     /// The user behind the event, when it has one.
     pub fn user(&self) -> Option<&EventUser> {
         match self {
+            Self::GiftGallery(event) => Some(&event.user),
+            Self::Fans(event) => Some(&event.user),
+            Self::PrivilegeAdvance(event) => event.notify.as_ref()?.user.as_ref(),
             Self::Chat(event) => Some(&event.user),
             Self::EmoteChat(event) => Some(&event.user),
             Self::Gift(event) => Some(&event.user),
@@ -3723,6 +4135,22 @@ impl LiveEvent {
             | Self::SubPinEvent(_)
             | Self::Toast(_)
             | Self::OecLiveShopping(_)
+            | Self::CommentTray(_)
+            | Self::GameServerFeature(_)
+            | Self::UpdateShareRevenueNotice(_)
+            | Self::AiSummary(_)
+            | Self::HostBoard(_)
+            | Self::HotRoom(_)
+            | Self::StreamStatus(_)
+            | Self::AnchorToolModification(_)
+            | Self::GameGuessPinCard(_)
+            | Self::GameGuessToast(_)
+            | Self::GameGuessWidgets(_)
+            | Self::System(_)
+            | Self::CohostLayoutUpdate(_)
+            | Self::BattleGameplay(_)
+            | Self::Competition(_)
+            | Self::CompetitionContributor(_)
             | Self::Wire { .. }
             | Self::Unknown { .. } => None,
         }
@@ -3865,8 +4293,12 @@ impl DecodedEvent {
     pub fn message_id(&self) -> u64 {
         self.raw.msg_id
     }
+    /// Semantically normalised event, when one exists. `Wire` (raw
+    /// structural) and `Unknown` (preserved) both return `None`: wire
+    /// events are labelled raw, never normalized. Wire JSON stays
+    /// available through Full/Compact modes below.
     pub fn normalized(&self) -> Option<&LiveEvent> {
-        (!self.event.is_unknown()).then_some(&self.event)
+        (!self.event.is_unknown() && !self.event.is_wire()).then_some(&self.event)
     }
     pub fn schema(&self) -> &crate::SchemaMessage {
         &self.schema
@@ -3906,6 +4338,10 @@ impl DecodedEvent {
     pub fn to_json(&self, mode: JsonMode) -> Option<String> {
         use serde_json::json;
         let normalized = || self.normalized().map(normalized_json);
+        // Full/Compact keep exposing the canonical event (including the
+        // raw structural Wire form); only the Normalized mode above is
+        // strict semantic JSON.
+        let canonical = || (!self.event.is_unknown()).then_some(normalized_json(&self.event));
         let schema = || {
             json!({"method": self.method(), "schema": self.schema.schema.map(|s| s.name),
             "fields": object_json(&self.schema.fields), "wireFields": wire_json(&self.schema.fields),
@@ -3919,7 +4355,7 @@ impl DecodedEvent {
                 "messageId": self.message_id().to_string(), "history":self.raw.is_history,
                 "support": match self.support() { EventSupport::Normalized => "normalized", EventSupport::Schema => "schema", EventSupport::Raw => "raw" },
                 "schema": {"known":self.schema.is_known(), "name":self.schema.schema.map(|s| s.name)},
-                "normalized":normalized(), "data":object_json(&self.schema.fields),
+                "normalized":canonical(), "data":object_json(&self.schema.fields),
                 "wireFields":wire_json(&self.schema.fields), "flags":self.flags(),
                 "diagnostics": self.diagnostics(),
                 "raw":{"size":self.raw.payload.len()}, "timestamp":self.timestamp().map(|v| v.to_string())})
@@ -3932,7 +4368,7 @@ impl DecodedEvent {
                 if self.event.is_unknown() {
                     json!({"type":"unknown", "method":self.method(), "bytes":self.raw.payload.len()})
                 } else {
-                    normalized()?
+                    canonical()?
                 }
             }
         };

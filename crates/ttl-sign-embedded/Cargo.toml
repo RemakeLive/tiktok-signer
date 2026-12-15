@@ -7,14 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ttl-sign-core.workspace = true
 ttl-live-discovery = { workspace = true }
 
 rand = { workspace = true }
+sha2 = { workspace = true }
 rquickjs = { version = "0.14" }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }

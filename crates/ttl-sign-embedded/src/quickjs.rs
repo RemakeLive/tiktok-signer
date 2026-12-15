@@ -55,6 +55,7 @@ pub struct QuickJs {
 
 impl Engine for QuickJs {
     const NAME: &'static str = "QuickJS";
+    const EXPECTED_BUNDLE_SHA256: Option<&'static str> = Some(crate::PINNED_BUNDLE_SHA256);
 
     fn start(bundle: &str, options: &str) -> Result<Self, EmbeddedError> {
         let deadline = Deadline::new();

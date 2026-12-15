@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package webcast.model.message;
+
+import "webcast/linkmic/common.proto";
+import "webcast/model/message/common.proto";
+import "webcast/shared/message.proto";
+
+// Vendored minimal descriptors for spectator methods absent from the pinned
+// upstream schema. Field numbers come from the TikTok LIVE Studio descriptor
+// evidence summarised in the coverage audit; nested blocks whose inner layout
+// is not evidenced here are modelled as empty placeholder messages so the
+// wire types (varint vs length-delimited) stay correct and presence can be
+// reported without inventing inner fields. Inner detail remains available
+// through the retained raw envelope and the dynamic schema view.
+
+message WebcastCohostLayoutUpdateMessage {
+  shared.message.CommonMessageData common = 1;
+  linkmic.common.LayoutData cross_room_layout = 2;
+  common.Text toast_display_text = 3;
+}
+
+message BattleGameplayIceShowdownInfo {}
+
+message BattleGameplayGoofyEffectInfo {}
+
+message BattleGameplayChallengeInfo {}
+
+message WebcastBattleGameplayMessage {
+  shared.message.CommonMessageData common = 1;
+  int64 battle_id = 2;
+  int32 gameplay_type = 3;
+  int32 update_type = 4;
+  BattleGameplayIceShowdownInfo ice_showdown_info = 5;
+  bool is_match_challenge = 6;
+  BattleGameplayGoofyEffectInfo goofy_effect_info = 7;
+  BattleGameplayChallengeInfo challenge_info = 8;
+}
+
+message CompetitionBizCommon {}
+
+message CompetitionContent {}
+
+message WebcastCompetitionMessage {
+  shared.message.CommonMessageData common = 1;
+  CompetitionBizCommon biz_common = 2;
+  int32 type = 3;
+  oneof content {
+    CompetitionContent initiate = 100;
+    CompetitionContent content_101 = 101;
+    CompetitionContent content_102 = 102;
+    CompetitionContent content_103 = 103;
+    CompetitionContent content_104 = 104;
+    CompetitionContent content_105 = 105;
+    CompetitionContent content_106 = 106;
+    CompetitionContent content_107 = 107;
+    CompetitionContent content_108 = 108;
+    CompetitionContent content_109 = 109;
+    CompetitionContent beans_avatar = 110;
+  }
+  linkmic.common.LayoutData cross_room_layout = 200;
+}
+
+message CompetitionTeamInfo {}
+
+message WebcastCompetitionContributorMessage {
+  shared.message.CommonMessageData common = 1;
+  int32 battle_type = 2;
+  int64 channel = 3;
+  CompetitionContent competition = 4;
+  repeated CompetitionTeamInfo team_infos = 5;
+}

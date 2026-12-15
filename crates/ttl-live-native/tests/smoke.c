@@ -48,6 +48,12 @@ int main(void) {
     options.bundle = bundle; options.bundle_len = strlen(bundle);
     options.cookie_header = "ttwid=fixture"; options.cookie_header_len = 13;
     ttl_live_client_t *client = ttl_live_client_create(&options);
+    assert(client == NULL && ttl_last_error_code() == TTL_ERROR_SIGNER);
+    /* Without a supplied jar, the worker is prepared only on connect.
+       Lifecycle and metrics are testable offline without executing a fixture. */
+    options.cookie_header = NULL;
+    options.cookie_header_len = 0;
+    client = ttl_live_client_create(&options);
     assert(client != NULL);
     assert(ttl_live_client_set_async_delivery(client, 4) == TTL_OK);
     ttl_delivery_metrics_t metrics;

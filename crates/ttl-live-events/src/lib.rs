@@ -34,6 +34,8 @@ pub use diagnostics::{
 mod event;
 mod normalize;
 pub mod social;
+mod studio;
+pub use studio::*;
 mod user;
 pub mod wire;
 pub use wire::{
@@ -46,18 +48,21 @@ pub use control::{ControlClassification, ControlConfidence, ControlEvidence, Con
 pub use dynamic::{decode_webcast_message, SchemaField, SchemaMessage, SchemaObject, SchemaValue};
 pub use event::{
     AccessControlEvent, AccessRecallEvent, BannerEvent, BarrageEvent, BarrageEventParam,
-    BattleAnchorSummary, BattleArmyEntry, BattleArmyUser, BattleComboSummary,
-    BattleInviteePermissionSummary, BattleResultSummary, BattleSettingSummary,
-    BattleSupportedAction, BattleTeamArmySummary, BattleTeamMemberSummary, BattleTeamResultSummary,
-    BattleTeamUserSummary, BoostCardEvent, BoostCardSummary, BottomEvent, CapsuleEvent,
-    CaptionContentSummary, CaptionEvent, ChatEvent, ControlEvent, DecodedEvent, EmoteChatEvent,
-    EnvelopeEvent, EventBatch, EventEnvelope, EventSupport, GameRankNotifyEvent,
-    GiftBroadcastEvent, GiftDynamicRestrictionEvent, GiftEvent, GiftPanelGalleryProgressEntry,
-    GiftPanelGoalProgressEntry, GiftPanelRoomBasedGiftEntry, GiftPanelUpdateEvent, GiftPromptEvent,
-    GiftReceiverRestriction, GiftSceneRestriction, GoalPinInfo, GoalSubGoal, GoalUpdateEvent,
-    GuideEvent, HourlyRankRewardEvent, HourlyRankWinner, ImDeleteEvent, JsonMode, LikeEvent,
-    LinkLayerContentSummary, LinkLayerEvent, LinkMessageContentSummary, LinkMessageEvent,
-    LinkMicArmiesEvent, LinkMicBattleEvent, LinkMicBattleItemCardEvent,
+    BattleAnchorSummary, BattleArmyEntry, BattleArmyUser, BattleComboSummary, BattleGameplayEvent,
+    BattleInviteePermissionSummary, BattleLeagueInfoSummary, BattleLeagueScoreSummary,
+    BattleResultSummary, BattleSettingSummary, BattleSupportedAction, BattleTeamArmySummary,
+    BattleTeamMemberSummary, BattleTeamResultSummary, BattleTeamUserSummary, BoostCardEvent,
+    BoostCardSummary, BottomEvent, CapsuleEvent, CaptionContentSummary, CaptionEvent, ChatEvent,
+    CohostLayoutUpdateEvent, CompetitionContributorEvent, CompetitionEvent, ControlEvent,
+    CrossRoomLayoutSummary, DecodedEvent, EmoteChatEvent, EnvelopeEvent, EventBatch, EventEnvelope,
+    EventSupport, GameRankNotifyEvent, GiftAssetBundleSummary, GiftAssetSummary,
+    GiftBroadcastEvent, GiftDynamicRestrictionEvent, GiftEffectSummary, GiftEvent,
+    GiftMatchInfoSummary, GiftPanelGalleryProgressEntry, GiftPanelGoalProgressEntry,
+    GiftPanelRoomBasedGiftEntry, GiftPanelUpdateEvent, GiftPromptEvent, GiftReceiverRestriction,
+    GiftSceneRestriction, GiftTraySummary, GiftVideoResourceSummary, GoalPinInfo, GoalSubGoal,
+    GoalUpdateEvent, GuideEvent, HourlyRankRewardEvent, HourlyRankWinner, ImDeleteEvent, JsonMode,
+    LikeEvent, LinkLayerContentSummary, LinkLayerEvent, LinkMessageContentSummary,
+    LinkMessageEvent, LinkMicArmiesEvent, LinkMicBattleEvent, LinkMicBattleItemCardEvent,
     LinkMicBattlePunishFinishEvent, LinkMicBattleTaskEvent, LinkMicEvent, LinkMicFanTicketEvent,
     LinkMicFanTicketUser, LinkMicLayoutSpot, LinkMicLayoutStateEvent, LinkStateEvent,
     LinkStateLayoutSummary, LinkStatePosIdentity, LinkStateSpot, LinkStateUserState, LiveEmote,
@@ -74,12 +79,14 @@ pub use event::{
     RankTabSummary, RankTextEvent, RankUnionAnimationSummary, RankUpdateEvent, RankUpdateSummary,
     RawEvent, RoomEvent, RoomNotifyEvent, RoomNotifySummary, RoomPinEvent, RoomUserEvent,
     RoomVerifyEvent, SocialEvent, SpeakerEvent, SubGoalPinCardSummary, SubPinCardSummary,
-    SubPinEvent, SubscribeEvent, ToastEvent, TopViewer, UnauthorizedMemberEvent, ValidRanksSummary,
-    ViewerGiftPick, ViewerPicksUpdateEvent, MAX_BARRAGE_EVENT_PARAMS_PER_EVENT,
+    SubPinEvent, SubscribeEvent, SystemEvent, ToastEvent, TopViewer, UnauthorizedMemberEvent,
+    ValidRanksSummary, ViewerGiftPick, ViewerPicksUpdateEvent, MAX_BARRAGE_EVENT_PARAMS_PER_EVENT,
     MAX_BATTLE_ENTRIES_PER_EVENT, MAX_BATTLE_USERS_PER_EVENT, MAX_BOOST_CARDS_PER_EVENT,
-    MAX_CAPTION_CONTENTS_PER_EVENT, MAX_EMOTES_PER_EVENT, MAX_EMOTE_ID_LENGTH,
-    MAX_EMOTE_URL_LENGTH, MAX_FAN_TICKET_USERS_PER_EVENT, MAX_GIFT_PANEL_ENTRIES_PER_EVENT,
+    MAX_CAPTION_CONTENTS_PER_EVENT, MAX_COHOST_LAYOUT_SPOTS_PER_EVENT, MAX_EMOTES_PER_EVENT,
+    MAX_EMOTE_ID_LENGTH, MAX_EMOTE_URL_LENGTH, MAX_FAN_TICKET_USERS_PER_EVENT,
+    MAX_GIFT_ASSET_IDS_PER_EVENT, MAX_GIFT_PANEL_ENTRIES_PER_EVENT,
     MAX_GIFT_RESTRICTION_GIDS_PER_EVENT, MAX_GIFT_RESTRICTION_RECEIVERS_PER_EVENT,
+    MAX_GIFT_TRAY_COLORS_PER_EVENT, MAX_GIFT_VIDEO_RESOURCES_PER_EVENT,
     MAX_GOAL_SUB_GOALS_PER_EVENT, MAX_HOURLY_RANK_WINNERS_PER_EVENT, MAX_IM_DELETE_IDS_PER_EVENT,
     MAX_LINKED_USERS_PER_EVENT, MAX_LINK_MIC_LAYOUT_SPOTS_PER_EVENT,
     MAX_LINK_STATE_MUTED_CHANNELS_PER_EVENT, MAX_LINK_STATE_SPOTS_PER_EVENT,
@@ -166,12 +173,17 @@ pub mod method {
     pub const SUB_PIN_EVENT: &str = "WebcastSubPinEventMessage";
     pub const TOAST: &str = "WebcastToastMessage";
     pub const OEC_LIVE_SHOPPING: &str = "WebcastOecLiveShoppingMessage";
-    // Observed live methods with no descriptor in the pinned schema. They
-    // have no semantic normaliser; syntactically valid payloads for them
-    // (like any other descriptor-less method) normalise to the bounded
-    // structural `LiveEvent::Wire` representation, and malformed payloads
-    // still degrade to `LiveEvent::Unknown`. These constants only name the
-    // observed methods — the wire fallback is not a whitelist.
+    /// `WebcastDiggMessage` has no descriptor; it is routed to the Like
+    /// normaliser by method name (same wire layout as `WebcastLikeMessage`).
+    pub const DIGG: &str = "WebcastDiggMessage";
+    pub const SYSTEM: &str = "WebcastSystemMessage";
+    pub const COHOST_LAYOUT_UPDATE: &str = "WebcastCohostLayoutUpdateMessage";
+    pub const BATTLE_GAMEPLAY: &str = "WebcastBattleGameplayMessage";
+    pub const COMPETITION: &str = "WebcastCompetitionMessage";
+    pub const COMPETITION_CONTRIBUTOR: &str = "WebcastCompetitionContributorMessage";
+    pub const GAME_GUESS_PIN_CARD: &str = "WebcastGameGuessPinCardMessage";
+    pub const GAME_GUESS_TOAST: &str = "WebcastGameGuessToastMessage";
+    pub const GAME_GUESS_WIDGETS: &str = "WebcastGameGuessWidgetsMessage";
     pub const COMMENT_TRAY: &str = "WebcastCommentTrayMessage";
     pub const GAME_SERVER_FEATURE: &str = "WebcastGameServerFeatureMessage";
     pub const UPDATE_SHARE_REVENUE_NOTICE: &str = "WebcastUpdateShareRevenueNoticeMessage";
@@ -387,7 +399,15 @@ fn normalize_checked(
         return (None, issue);
     }
     match normalize_payload(method, payload) {
-        Ok(Some(event)) => (Some(event), NormalizationStatus::Normalized),
+        Ok(Some(event)) => {
+            // Structural Wire is raw, never normalized.
+            let status = if matches!(event, LiveEvent::Wire { .. }) {
+                NormalizationStatus::RawWire
+            } else {
+                NormalizationStatus::Normalized
+            };
+            (Some(event), status)
+        }
         Ok(None) => (None, NormalizationStatus::UnsupportedMethod),
         Err(_) => (None, NormalizationStatus::DecodeError),
     }
@@ -463,6 +483,31 @@ fn normalize_payload(
         method::SUB_PIN_EVENT => normalize::sub_pin_event(payload).map(Some),
         method::TOAST => normalize::toast(payload).map(Some),
         method::OEC_LIVE_SHOPPING => normalize::oec_live_shopping(payload).map(Some),
+        // Digg has no descriptor; its wire layout matches Like, so the
+        // Like normaliser is reused by method name. The envelope keeps
+        // the Digg method name; `LiveEvent::method()` reports LIKE.
+        method::DIGG => normalize::like(payload).map(Some),
+        method::COMMENT_TRAY => studio::comment_tray(payload).map(Some),
+        method::GAME_SERVER_FEATURE => studio::game_server_feature(payload).map(Some),
+        method::UPDATE_SHARE_REVENUE_NOTICE => {
+            studio::update_share_revenue_notice(payload).map(Some)
+        }
+        method::PRIVILEGE_ADVANCE => studio::privilege_advance(payload).map(Some),
+        method::AI_SUMMARY => studio::ai_summary(payload).map(Some),
+        method::HOST_BOARD => studio::host_board(payload).map(Some),
+        method::HOT_ROOM => studio::hot_room(payload).map(Some),
+        method::STREAM_STATUS => studio::stream_status(payload).map(Some),
+        method::GIFT_GALLERY => studio::gift_gallery(payload).map(Some),
+        method::FANS_EVENT => studio::fans_event(payload).map(Some),
+        method::ANCHOR_TOOL_MODIFICATION => studio::anchor_tool_modification(payload).map(Some),
+        method::GAME_GUESS_PIN_CARD => studio::game_guess_pin_card(payload).map(Some),
+        method::GAME_GUESS_TOAST => studio::game_guess_toast(payload).map(Some),
+        method::GAME_GUESS_WIDGETS => studio::game_guess_widgets(payload).map(Some),
+        method::SYSTEM => normalize::system(payload).map(Some),
+        method::COHOST_LAYOUT_UPDATE => normalize::cohost_layout_update(payload).map(Some),
+        method::BATTLE_GAMEPLAY => normalize::battle_gameplay(payload).map(Some),
+        method::COMPETITION => normalize::competition(payload).map(Some),
+        method::COMPETITION_CONTRIBUTOR => normalize::competition_contributor(payload).map(Some),
         // No explicit semantic normaliser matched above. Only a method with
         // no descriptor in the pinned schema gets the structural wire
         // representation; a schema-backed method without a normaliser stays

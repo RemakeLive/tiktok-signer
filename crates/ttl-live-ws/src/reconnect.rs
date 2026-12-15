@@ -234,6 +234,13 @@ impl ReconnectingConnection {
                 Err(error @ (StreamError::Refused(_) | StreamError::Signer(_))) => {
                     return Err(error)
                 }
+                Err(
+                    error @ StreamError::Connect(
+                        WsError::EmptyCookies
+                        | WsError::Blocked200(_)
+                        | WsError::HttpStatus(401 | 403 | 429),
+                    ),
+                ) => return Err(error),
                 Err(StreamError::Connect(error)) => {
                     warn!(room_id = %self.room_id, attempt, %error, "reconnect attempt failed");
                     last = error;
@@ -376,7 +383,7 @@ mod tests {
             Box::pin(async {
                 SignOutcome::Ok(ttl_sign_core::SignedFetch {
                     protobuf: Vec::new(),
-                    cookies: ttl_sign_core::CookieJar::parse("sessionid=test"),
+                    cookies: ttl_sign_core::CookieJar::parse("sessionid=test; ttwid=test"),
                     user_agent: "test".into(),
                     // Port 1 on loopback: refused immediately, and never leaves the machine.
                     signed_url: "wss://127.0.0.1:1/webcast/im/ws_proxy/ws_reuse_supplement/\

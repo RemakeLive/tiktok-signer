@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Identity: an account session when `TTL_SESSION_FILE` (else
-//! `$XDG_CONFIG_HOME/ttl-signer/session`) contains a `sessionid`, otherwise
+//! `$XDG_CONFIG_HOME/ttl-signer/session`) contains a `sessionid` or `sessionid_ss`, otherwise
 //! a TikTok **guest** bootstrap (`GET /live` → `ttwid` jar), refreshed periodically
 //! (`TTL_GUEST_REFRESH_MINUTES`, default 30; 0 disables). Set `TTL_API_KEY` to require
 //! `Authorization: Bearer …` on the signing routes when the bind address
@@ -67,17 +67,33 @@ async fn main() -> Result<()> {
         ScreenPreset::FHD,
     );
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let file_jar = session_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|raw| CookieJar::parse(raw.trim()))
-        .unwrap_or_default();
-    let (session, mode) = if file_jar.get("sessionid").is_some_and(|v| !v.is_empty()) {
-        (file_jar, "account")
+    let configured = match session_path().map(std::fs::read_to_string).transpose() {
+        Ok(raw) => raw,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::env::var_os("TTL_SESSION_FILE").is_none() =>
+        {
+            None
+        }
+        Err(error) => return Err(error).context("could not read viewer session"),
+    };
+    let (session, mode) = if let Some(raw) = configured {
+        let jar = CookieJar::parse(raw.trim());
+        anyhow::ensure!(
+            jar.has_required_for_ws() && jar.iter().all(|(_, value)| !value.trim().is_empty()),
+            "viewer session requires ttwid and nonempty cookie values"
+        );
+        let mode = if jar.is_authenticated() {
+            "account"
+        } else {
+            "guest"
+        };
+        (jar, mode)
     } else {
         (
             bootstrap_guest(&preset.user_agent())
                 .await
-                .context("guest bootstrap failed and no account sessionid was configured; set TTL_SESSION_FILE to a cookie header containing sessionid")?,
+                .context("guest bootstrap failed")?,
             "guest",
         )
     };
@@ -216,39 +232,17 @@ impl SignerBackend for RefreshingBackend {
     }
 }
 
-/// TikTok guest identity bootstrap: `GET /live` mints `ttwid` and companion
-/// cookies. The response body is never buffered; only `Set-Cookie` pairs
-/// are kept, mirroring the desktop session bootstrap.
+/// Guest bootstrap delegates to the canonical implementation in
+/// `ttl-live-discovery` (bounded retries on a bare 200), so every surface
+/// mints identities the same way. Only the jar is kept here; the co-minted
+/// `device_id` travels inside it (`tt_webid_v2`/`tt_webid`) and is consumed
+/// by the backend when it builds socket params.
 async fn bootstrap_guest(user_agent: &str) -> Result<CookieJar> {
-    let response = reqwest::Client::builder()
-        .user_agent(user_agent)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?
-        .get("https://www.tiktok.com/live")
-        .header("accept-language", "en-US,en;q=0.9")
-        .send()
-        .await?;
-    let status = response.status();
-    let mut pairs = Vec::new();
-    for value in response.headers().get_all(reqwest::header::SET_COOKIE) {
-        if let Ok(value) = value.to_str() {
-            if let Some(pair) = value.split(';').next() {
-                let pair = pair.trim();
-                if !pair.is_empty() {
-                    pairs.push(pair.to_owned());
-                }
-            }
-        }
-    }
-    drop(response);
-    anyhow::ensure!(
-        status.is_success(),
-        "guest bootstrap returned HTTP {status}"
-    );
-    let jar = CookieJar::parse(&pairs.join("; "));
-    anyhow::ensure!(
-        jar.get("ttwid").is_some(),
-        "guest bootstrap returned no ttwid identity"
-    );
-    Ok(jar)
+    let identity = ttl_live_discovery::identity::bootstrap_guest_identity(
+        user_agent,
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .context("guest bootstrap failed")?;
+    Ok(identity.cookies)
 }

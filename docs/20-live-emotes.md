@@ -55,6 +55,11 @@ from an explicit zero, and a guessed default is worse than a missing key.
 * `packageId` — `EmoteModel.package_id` when non-empty (creator-specific and
   custom emote packages).
 
+Both paths may also include `uuid`, `auditStatus`, `emoteScene`, `imageWidth`,
+`imageHeight`, `imageUri` and `imageIsAnimated`. UUID and URI limits are 128
+and 2,048 UTF-8 bytes. Proto3 default values are omitted. Treat the URI as an
+opaque asset identifier. Only the validated image URL is a download candidate.
+
 ## Bounds and isolation
 
 | Constant | Value |

@@ -19,6 +19,89 @@
         "groupId": { "type": "string", "pattern": "^[0-9]+$" },
         "repeatEnd": { "type": "boolean" },
         "streakable": { "type": "boolean" },
+        "giftType": {"type": "integer"},
+        "duration": {"type": "integer"},
+        "primaryEffectId": {"type": "string", "pattern": "^-?[0-9]+$"},
+        "colorId": {"type": "string", "pattern": "^-?[0-9]+$"},
+        "colorEffectId": {"type": "string", "pattern": "^-?[0-9]+$"},
+        "groupCount": {"type": "integer"},
+        "fanTicketCount": {"type": "integer"},
+        "isFirstSent": {"type": "boolean"},
+        "displayDurationMs": {"type": "string", "pattern": "^-?[0-9]+$"},
+        "trayDisplayText": {"type": "string"},
+        "tray": {
+          "type": "object",
+          "properties": {
+            "canMirror": {"type": "boolean"},
+            "trayDynamicImgUrl": {"type": "string", "format": "uri"},
+            "trayNormalBgImgUrl": {"type": "string", "format": "uri"},
+            "traySmallBgImgUrl": {"type": "string", "format": "uri"},
+            "rightTagBgImgUrl": {"type": "string", "format": "uri"},
+            "trayNormalBgColor": {"type": "array", "items": {"type": "string"}},
+            "traySmallBgColor": {"type": "array", "items": {"type": "string"}},
+            "rightTagBgColor": {"type": "array", "items": {"type": "string"}},
+            "rightTagText": {"type": "string"},
+            "trayNameTextColor": {"type": "string"},
+            "trayDescTextColor": {"type": "string"},
+            "rightTagJumpSchema": {"type": "string"},
+            "giftTrayJumpSchema": {"type": "string"}
+          },
+          "additionalProperties": false
+        },
+        "matchInfo": {
+          "type": "object",
+          "properties": {
+            "critical": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "effectCardInUse": {"type": "boolean"},
+            "multiplierType": {"type": "integer"},
+            "multiplierValue": {"type": "string", "pattern": "^-?[0-9]+$"}
+          },
+          "additionalProperties": false
+        },
+        "giftAsset": {
+          "type": "object",
+          "properties": {
+            "resourceUri": {"type": "string"},
+            "resourceUrl": {"type": "string", "format": "uri"},
+            "md5": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$"},
+            "resourceType": {"type": "integer"},
+            "size": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "giftDuration": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "videoResourceCount": {"type": "integer"},
+            "videoResources": {"type": "array", "items": {"type": "object", "properties": {"typeName": {"type": "string"}, "url": {"type": "string", "format": "uri"}, "md5": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$"}}, "additionalProperties": false}}
+          },
+          "additionalProperties": false
+        },
+        "assetBundle": {
+          "type": "object",
+          "properties": {
+            "assetCount": {"type": "integer"},
+            "streamBasicAssetId": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "streamExtraAssetIdCount": {"type": "integer"},
+            "streamExtraAssetIds": {"type": "array", "items": {"type": "string", "pattern": "^-?[0-9]+$"}},
+            "prefabEffectIdCount": {"type": "integer"},
+            "prefabEffectIds": {"type": "array", "items": {"type": "string", "pattern": "^-?[0-9]+$"}}
+          },
+          "additionalProperties": false
+        },
+        "giftEffect": {
+          "type": "object",
+          "properties": {
+            "assetCount": {"type": "integer"},
+            "streamBasicAssetId": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "streamExtraAssetIdCount": {"type": "integer"},
+            "streamExtraAssetIds": {"type": "array", "items": {"type": "string", "pattern": "^-?[0-9]+$"}},
+            "hasSpecs": {"type": "boolean"},
+            "prefabTemplateAssetId": {"type": "string", "pattern": "^-?[0-9]+$"},
+            "prefabAssetIdCount": {"type": "integer"},
+            "prefabAssetIds": {"type": "array", "items": {"type": "string", "pattern": "^-?[0-9]+$"}},
+            "lynxAssetIdCount": {"type": "integer"},
+            "lynxAssetIds": {"type": "array", "items": {"type": "string", "pattern": "^-?[0-9]+$"}},
+            "hasCrossScreenSticker": {"type": "boolean"},
+            "hasSerialSpec": {"type": "boolean"}
+          },
+          "additionalProperties": false
+        },
         "giftIconUrl": { "type": "string", "format": "uri" }
       },
       "required": [

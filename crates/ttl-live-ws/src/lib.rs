@@ -19,8 +19,8 @@
 //! - **It does not parse events.** It returns decompressed `msg` payloads; event schemas
 //!   belong to the consumer.
 //!
-//! A jar-less handshake is refused before the socket opens (measured: immediate 1006), which is
-//! why [`WsError::EmptyCookies`] is checked before anything is sent.
+//! A jar without `ttwid` is refused before the socket opens (measured: immediate 1006), which is
+//! why [`WsError::EmptyCookies`] is checked — via `has_required_for_ws` — before anything is sent.
 
 use std::time::Duration;
 
@@ -74,6 +74,10 @@ pub enum WsError {
 
     #[error("WebSocket handshake refused with HTTP {0}")]
     HttpStatus(u16),
+
+    /// A disconnect before room entry is a network symptom, not proof of expiry.
+    #[error("connection closed before room entry")]
+    HandshakeClosed,
 
     #[error("could not decode protobuf: {0}")]
     Decode(String),
@@ -162,7 +166,7 @@ impl LiveConnection {
         internal_ext: &str,
         config: &ConnectConfig,
     ) -> Result<Self, WsError> {
-        if cookies.is_empty() {
+        if !cookies.has_required_for_ws() {
             return Err(WsError::EmptyCookies);
         }
         let room_id = room_id_from_uri(uri)?;
@@ -191,7 +195,7 @@ impl LiveConnection {
         config: &ConnectConfig,
         proxy: &str,
     ) -> Result<Self, WsError> {
-        if cookies.is_empty() {
+        if !cookies.has_required_for_ws() {
             return Err(WsError::EmptyCookies);
         }
         let room_id = room_id_from_uri(uri)?;
@@ -223,7 +227,7 @@ impl LiveConnection {
         if result.push_server.is_empty() || result.route_params.is_empty() {
             return Err(WsError::WebsocketUrlMissing);
         }
-        if cookies.is_empty() {
+        if !cookies.has_required_for_ws() {
             return Err(WsError::EmptyCookies);
         }
 
@@ -327,7 +331,7 @@ impl LiveConnection {
         stream
             .send(WsMessage::Binary(enter_room.into()))
             .await
-            .map_err(|e| WsError::Closed(format!("room entry failed: {e}")))?;
+            .map_err(|_| WsError::HandshakeClosed)?;
         debug!(room_id, "room entry sent");
 
         let handshake_options = response
@@ -549,7 +553,19 @@ async fn http_connect_tunnel_is_bounded_and_respects_refusal() {
     }
 }
 
-/// Distinguish detection rejection (HTTP 200) from a transport failure.
+/// Keep pre-open disconnects distinct from an explicit refusal.
+fn is_preopen_close(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// Distinguish detection rejection (HTTP 200) from a transport failure, and a
+/// pre-handshake peer close ([`WsError::HandshakeClosed`]) from both.
 fn map_handshake_error(err: tokio_tungstenite::tungstenite::Error) -> WsError {
     use tokio_tungstenite::tungstenite::Error;
     match err {
@@ -562,6 +578,8 @@ fn map_handshake_error(err: tokio_tungstenite::tungstenite::Error) -> WsError {
             WsError::Blocked200(msg)
         }
         Error::Http(response) => WsError::HttpStatus(response.status().as_u16()),
+        Error::ConnectionClosed => WsError::HandshakeClosed,
+        Error::Io(error) if is_preopen_close(error.kind()) => WsError::HandshakeClosed,
         other => WsError::Transport(other.to_string()),
     }
 }
@@ -728,17 +746,70 @@ mod tests {
     #[tokio::test]
     async fn validates_before_touching_the_network() {
         assert!(matches!(
-            open(result_with("wss://x/", ""), "msToken=a").await,
+            open(result_with("wss://x/", ""), "ttwid=a").await,
             WsError::InitialCursorMissing
         ));
         assert!(matches!(
-            open(result_with("", "c"), "msToken=a").await,
+            open(result_with("", "c"), "ttwid=a").await,
             WsError::WebsocketUrlMissing
         ));
         assert!(matches!(
             open(result_with("wss://x/", "c"), "").await,
             WsError::EmptyCookies
         ));
+        // msToken alone no longer satisfies the jar: ttwid is the requirement.
+        assert!(matches!(
+            open(result_with("wss://x/", "c"), "msToken=a").await,
+            WsError::EmptyCookies
+        ));
+    }
+
+    /// The jar requirement fires before any socket work: an unroutable URI with a
+    /// ttwid-less jar is `EmptyCookies`, never a transport error.
+    #[tokio::test]
+    async fn open_uri_requires_ttwid_before_the_network() {
+        for jar in ["msToken=a", "ttwid=", "sessionid=abc"] {
+            let result = LiveConnection::open_uri(
+                "ws://127.0.0.1:9/?room_id=1",
+                &CookieJar::parse(jar),
+                "test",
+                "",
+                &ConnectConfig::default(),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(WsError::EmptyCookies)),
+                "jar {jar:?} must be refused pre-network"
+            );
+        }
+    }
+
+    #[test]
+    fn preopen_close_kinds_do_not_identify_authentication_failures() {
+        use std::io::ErrorKind;
+        use tokio_tungstenite::tungstenite::Error;
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+            ErrorKind::UnexpectedEof,
+        ] {
+            assert!(is_preopen_close(kind), "{kind:?}");
+            let mapped = map_handshake_error(Error::Io(std::io::Error::new(kind, "gone")));
+            assert!(
+                matches!(mapped, WsError::HandshakeClosed),
+                "{kind:?} must map to HandshakeClosed, got {mapped:?}"
+            );
+        }
+        // A refused local port is a transport fault, not an expired identity.
+        assert!(!is_preopen_close(ErrorKind::ConnectionRefused));
+        let mapped = map_handshake_error(Error::Io(std::io::Error::new(
+            ErrorKind::ConnectionRefused,
+            "refused",
+        )));
+        assert!(matches!(mapped, WsError::Transport(_)), "{mapped:?}");
+        let mapped = map_handshake_error(Error::ConnectionClosed);
+        assert!(matches!(mapped, WsError::HandshakeClosed), "{mapped:?}");
     }
 
     #[test]

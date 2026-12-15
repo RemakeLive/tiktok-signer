@@ -9,7 +9,19 @@ values. The public contract includes `EventUser`, `LiveEmote`, `ChatEvent`,
 [20-live-emotes.md](20-live-emotes.md). A text-only comment omits the `emotes`
 key entirely, so the pre-existing chat contract is unchanged.
 
-The contract pipeline is:
+Gift summaries optionally include recipient, group and fan-ticket counters,
+display timing, color and effect IDs, tray, match, asset (37), bundle (52)
+and effect (100). A repeat without metadata still yields a gift. Lists are
+capped at 8 video renditions, 8 colors per tray list and 32 IDs per effect
+list. Asset summaries retain full counts. HTTP(S) resource links and hex
+MD5 strings are validated. Treat scheme links as opaque and never launch them
+automatically.
+
+The Rust envelope distinguishes typed, structural wire, unsupported and failed
+observations. The Node JSON contracts cover seven compact listeners. For
+the other methods, use [the protobuf decoder](../packages/tiktok-live/README.md#events).
+
+The contract pipeline runs from normalized values to generated bindings.
 
 ```text
 Rust normalized event

@@ -73,3 +73,6 @@ export type { LoadBundleOptions, Product, SignerOptions } from './signer.js';
 export type * from './types.js';
 
 export type { DeliveryOptions, DeliveryMetrics } from './delivery.js';
+
+export { decodeWebcastEvent, webcastMethods } from './webcast.js';
+export type { WebcastEvent, WebcastMethod } from './webcast.js';

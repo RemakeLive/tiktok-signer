@@ -1,5 +1,8 @@
 # 02 — Roadmap
 
+For current work, see [LIVE coverage and creator integration](21-live-coverage-plan.md).
+The phases below record the original migration. The [WebView was removed](11-webview-removal.md).
+
 ## F0 — Observe the page transport
 
 Record native WebSocket lifecycle events without changing the page socket. Never log or

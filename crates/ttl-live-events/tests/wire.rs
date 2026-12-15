@@ -15,20 +15,8 @@ use ttl_live_events::{
 };
 use ttl_sign_core::proto::Writer;
 
-/// Methods observed live with no descriptor in the pinned schema.
-const SCHEMA_MISSING: [&str; 11] = [
-    "WebcastCommentTrayMessage",
-    "WebcastGameServerFeatureMessage",
-    "WebcastUpdateShareRevenueNoticeMessage",
-    "WebcastPrivilegeAdvanceMessage",
-    "WebcastAISummaryMessage",
-    "WebcastHostBoardMessage",
-    "WebcastHotRoomMessage",
-    "WebcastStreamStatusMessage",
-    "WebcastGiftGalleryMessage",
-    "WebcastFansEventMessage",
-    "WebcastAnchorToolModificationMessage",
-];
+// Future method names keep testing fallback independently of additions to the registry.
+const SCHEMA_MISSING: [&str; 2] = ["WebcastFutureMessage", "UnknownExtension"];
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -90,12 +78,12 @@ fn retained_bytes(fields: &[WireField]) -> usize {
 
 #[test]
 fn synthetic_wire_event_covers_every_value_shape() {
-    let event = decode_event("WebcastCommentTrayMessage", &all_shapes_payload());
+    let event = decode_event("WebcastFutureMessage", &all_shapes_payload());
     let (method, fields, truncated) = wire_parts(&event);
-    assert_eq!(method, "WebcastCommentTrayMessage");
+    assert_eq!(method, "WebcastFutureMessage");
     assert!(!truncated);
     assert!(!event.is_unknown() && event.is_wire());
-    assert_eq!(event.method(), "WebcastCommentTrayMessage");
+    assert_eq!(event.method(), "WebcastFutureMessage");
     assert_eq!(event.user(), None);
 
     assert_eq!(
@@ -141,7 +129,7 @@ fn synthetic_wire_event_covers_every_value_shape() {
 }
 
 #[test]
-fn observed_schema_missing_methods_produce_wire_not_unknown() {
+fn descriptor_less_methods_produce_wire_not_unknown() {
     // Verify the premise first: none of these may secretly have a descriptor.
     for name in SCHEMA_MISSING {
         assert!(
@@ -166,13 +154,11 @@ fn observed_schema_missing_methods_produce_wire_not_unknown() {
             WireFieldValue::Text("hi".to_owned()),
             "{name}"
         );
-        // The envelope status agrees that this was normalised, structurally.
+        // The envelope status agrees: raw structural wire, never normalized.
         let envelope = decode_event_envelope(name, 1, false, &payload);
-        assert_eq!(
-            envelope.normalization_status,
-            NormalizationStatus::Normalized
-        );
-        assert_eq!(envelope.support(), EventSupport::Normalized);
+        assert_eq!(envelope.normalization_status, NormalizationStatus::RawWire);
+        assert_eq!(envelope.support(), EventSupport::Raw);
+        assert!(envelope.normalized().is_none());
     }
 
     // The named constants in `method` agree with the observed strings.
@@ -294,11 +280,11 @@ fn malformed_wire_still_degrades_to_unknown_with_bytes_kept() {
         vec![0x00, 1],                      // field number 0
         vec![0x80, 0x80, 0x80, 0x80, 0x10], // field number above the maximum
     ] {
-        let event = decode_event("WebcastHotRoomMessage", &payload);
+        let event = decode_event("WebcastFutureMessage", &payload);
         assert!(event.is_unknown(), "{payload:?}: {event:?}");
-        assert_eq!(event.method(), "WebcastHotRoomMessage");
+        assert_eq!(event.method(), "WebcastFutureMessage");
 
-        let envelope = decode_event_envelope("WebcastHotRoomMessage", 1, false, &payload);
+        let envelope = decode_event_envelope("WebcastFutureMessage", 1, false, &payload);
         assert_eq!(
             envelope.normalization_status,
             NormalizationStatus::MalformedWire,
@@ -331,17 +317,17 @@ fn explicit_normalizers_still_produce_their_typed_events() {
 
 #[test]
 fn schema_backed_unmodelled_methods_stay_unknown_by_design() {
-    // `WebcastSystemMessage` has a pinned descriptor but no semantic
-    // normaliser yet. The wire representation is for descriptor-less
+    // `WebcastImEnterRoomMessage` has a pinned descriptor but no semantic
+    // normaliser. The wire representation is for descriptor-less
     // methods only, so this must remain Unknown (with its schema view)
     // rather than a structural guess.
-    assert!(ttl_live_proto::schema_for_method("WebcastSystemMessage").is_some());
+    assert!(ttl_live_proto::schema_for_method("WebcastImEnterRoomMessage").is_some());
     let payload = Writer::new().u64_field(1, 42).clone().finish();
-    let envelope = decode_event_envelope("WebcastSystemMessage", 1, false, &payload);
+    let envelope = decode_event_envelope("WebcastImEnterRoomMessage", 1, false, &payload);
     assert_eq!(
         envelope.event,
         LiveEvent::Unknown {
-            method: "WebcastSystemMessage".to_owned(),
+            method: "WebcastImEnterRoomMessage".to_owned(),
             payload: payload.clone(),
         }
     );
@@ -354,12 +340,12 @@ fn schema_backed_unmodelled_methods_stay_unknown_by_design() {
 
 #[test]
 fn json_serde_roundtrips_and_never_exposes_uncapped_payloads() {
-    let event = decode_event("WebcastCommentTrayMessage", &all_shapes_payload());
+    let event = decode_event("WebcastFutureMessage", &all_shapes_payload());
 
     // Direct serde: tagged shape, exact scalar numbers, roundtrip equality.
     let value = serde_json::to_value(&event).unwrap();
     assert_eq!(value["type"], "wire");
-    assert_eq!(value["method"], "WebcastCommentTrayMessage");
+    assert_eq!(value["method"], "WebcastFutureMessage");
     assert_eq!(value["truncated"], false);
     assert_eq!(value["fields"].as_array().unwrap().len(), 6);
     assert_eq!(value["fields"][0]["number"], 1);
@@ -379,15 +365,21 @@ fn json_serde_roundtrips_and_never_exposes_uncapped_payloads() {
     let roundtrip: LiveEvent = serde_json::from_value(value).unwrap();
     assert_eq!(roundtrip, event);
 
-    // Envelope Normalized JSON: available now, numbers as strings per the
-    // existing precision-safe normalized contract.
-    let envelope =
-        decode_event_envelope("WebcastCommentTrayMessage", 1, false, &all_shapes_payload());
-    let json: serde_json::Value =
-        serde_json::from_str(&envelope.to_json(JsonMode::Normalized).unwrap()).unwrap();
+    // Envelope Normalized JSON: wire is raw, so strict Normalized mode
+    // has no semantic JSON; Full/Compact still expose the canonical wire
+    // event with numbers as strings (precision-safe contract).
+    let envelope = decode_event_envelope("WebcastFutureMessage", 1, false, &all_shapes_payload());
+    assert!(envelope.to_json(JsonMode::Normalized).is_none());
+    let full: serde_json::Value =
+        serde_json::from_str(&envelope.to_json(JsonMode::Full).unwrap()).unwrap();
+    assert_eq!(full["support"], "raw");
+    let json = &full["normalized"];
     assert_eq!(json["type"], "wire");
     assert_eq!(json["fields"][0]["value"]["varint"], "150");
     assert_eq!(json["fields"][3]["value"]["text"], "hello");
+    let compact: serde_json::Value =
+        serde_json::from_str(&envelope.to_json(JsonMode::Compact).unwrap()).unwrap();
+    assert_eq!(compact["type"], "wire");
 
     // Over-cap payloads: JSON stays bounded by the wire caps.
     let long_text = "b".repeat(MAX_WIRE_TEXT_LENGTH + 100);
@@ -419,7 +411,7 @@ fn wire_events_flow_through_batch_modes_without_duplicating_payloads() {
     let payload = all_shapes_payload();
     let batch = ProtoMessageFetchResult {
         messages: vec![BaseProtoMessage {
-            method: "WebcastGiftGalleryMessage".to_owned(),
+            method: "WebcastFutureMessage".to_owned(),
             payload: payload.clone(),
             ..Default::default()
         }],
@@ -435,9 +427,7 @@ fn wire_events_flow_through_batch_modes_without_duplicating_payloads() {
     let legacy = decode_batch(&encoded).unwrap();
     assert!(matches!(legacy.events[0].event, LiveEvent::Wire { .. }));
     assert_eq!(legacy.events[0].raw_payload(), payload.as_slice());
-    assert!(!legacy
-        .unknown_methods()
-        .contains(&"WebcastGiftGalleryMessage"));
+    assert!(!legacy.unknown_methods().contains(&"WebcastFutureMessage"));
 
     // Normalized mode: wire event only, no retained payload copy.
     let normalized = decode_batch_with_mode(&encoded, DecodeMode::Normalized).unwrap();

@@ -258,7 +258,7 @@ class FakeSocket {
 function dispatchClient(): TikTokLive {
   return new TikTokLive('someone', {
     roomId: '7300',
-    sessionCookie: 'sessionid=test',
+    sessionCookie: 'ttwid=fixture; sessionid=test',
     fetchGifts: false,
     fetchRoomInfo: false,
     signer: { sign: (url) => url },
@@ -307,4 +307,16 @@ test('the client preserves message identity and the history flag', async () => {
 
 test('the sanitized real inline emote matches its independently recorded public shape', () => {
   assert.deepEqual(decodeEvent(METHOD.chat, fixture('captured-inline-emote.pb')), expected('captured-inline-emote.pb'));
+});
+
+test('optional emote metadata survives normalization and validation', () => {
+  const value = normalizeEmote(create(EmoteModelSchema, {
+    emoteId: '77', uuid: 'unique', auditStatus: 2, emoteScene: 1,
+    image: { width: 64, height: 32, isAnimated: true, uri: 'asset' },
+  }), 5);
+  assert.deepEqual(value, {
+    id: '77', index: 5, uuid: 'unique', auditStatus: 2, emoteScene: 1,
+    imageWidth: 64, imageHeight: 32, imageIsAnimated: true, imageUri: 'asset',
+  });
+  assert.equal(validateJson(value, LiveEmoteSchema, 'emote'), value);
 });

@@ -263,23 +263,18 @@ fn real_capture_decodes_and_keeps_unknowns() {
         }
     }
 
-    // The capture's descriptor-less method now surfaces structurally as a
-    // wire event instead of opaque Unknown, so it leaves `unknown_methods`.
-    assert!(
-        batch.events.iter().any(|decoded| matches!(
-            &decoded.event,
-            LiveEvent::Wire { method, .. } if method == "WebcastUpdateShareRevenueNoticeMessage"
-        )),
-        "expected the schema-missing method to surface as Wire, got {:?}",
-        batch.events.iter().map(|d| &d.event).collect::<Vec<_>>()
-    );
-    assert!(
-        !batch
-            .unknown_methods()
-            .contains(&"WebcastUpdateShareRevenueNoticeMessage"),
-        "wire-represented methods are not unknown, got {:?}",
-        batch.unknown_methods()
-    );
+    // A local descriptor now covers both versions of the revenue notice.
+    let notice = batch
+        .events
+        .iter()
+        .find_map(|decoded| match &decoded.event {
+            LiveEvent::UpdateShareRevenueNotice(notice) => Some(notice),
+            _ => None,
+        })
+        .expect("captured revenue notice");
+    assert_eq!(notice.legacy.as_ref().unwrap().version, 1);
+    assert_eq!(notice.structured.as_ref().unwrap().ratio, Some(2));
+    assert!(batch.unknown_methods().is_empty());
 }
 
 /// An unmodelled method must never decode into a typed event.
@@ -290,14 +285,14 @@ fn real_capture_decodes_and_keeps_unknowns() {
 #[test]
 fn unmodelled_method_falls_back_to_unknown() {
     let payload = read_fixture("live-intro.pb");
-    let event = decode_one("WebcastSystemMessage", &payload);
+    let event = decode_one("WebcastImEnterRoomMessage", &payload);
 
     match event {
         LiveEvent::Unknown {
             method,
             payload: kept,
         } => {
-            assert_eq!(method, "WebcastSystemMessage");
+            assert_eq!(method, "WebcastImEnterRoomMessage");
             assert_eq!(kept, payload);
         }
         other => panic!("expected Unknown, got {other:?}"),

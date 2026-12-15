@@ -5,8 +5,9 @@ boundary is the curated `include/ttl/ttl.h`, with no generated protobuf structs,
 Tokio setup, external server, browser, or mobile/JNI dependency.
 
 Every event in an accepted batch runs through the bounded descriptor decoder.
-Chat, gift, like, member, social, and room-user events additionally retain their
-stable normalized model. Known schema-only and future unknown methods reach the
+The Rust decoder supplies normalized JSON for 80 room methods plus the Digg alias.
+Structural wire-only records have `ttl_event_support() == 3` (previously 1).
+Request FULL or COMPACT for these records. NORMALIZED returns INVALID_STATE. Known schema-only and future unknown methods reach the
 same event callback with metadata, ordered fields, and retained raw bytes.
 
 ## Run the example

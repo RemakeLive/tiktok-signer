@@ -46,7 +46,7 @@ test('the supplied session drives both the handshake and device query', async ()
 
   const live = new TikTokLive('@someone', {
     roomId: '7300000000000000001',
-    sessionCookie: 'sessionid=test; tt_webid_v2=7999000000000000001',
+    sessionCookie: 'ttwid=fixture; sessionid=test; tt_webid_v2=7999000000000000001',
     fetchGifts: false,
     fetchRoomInfo: false,
     signer: {
@@ -64,7 +64,7 @@ test('the supplied session drives both the handshake and device query', async ()
   await firstConnect;
   assert.equal(socketCount, 1);
   assert.match(unsignedUrl, /device_id=7999000000000000001/);
-  assert.equal(handshake?.headers.cookie, 'sessionid=test; tt_webid_v2=7999000000000000001');
+  assert.equal(handshake?.headers.cookie, 'ttwid=fixture; sessionid=test; tt_webid_v2=7999000000000000001');
   live.disconnect();
 });
 
@@ -202,8 +202,11 @@ test('a rejected anonymous handshake is typed and is not retried', async () => {
   }
 });
 
-test('a rejected guest reconnect refreshes identity once instead of cycling the old jar', async () => {
+test('an expired guest refreshes before reconnecting with a new device and cookie', async () => {
   let fetchCalls = 0;
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => clock;
   const previousFetch = globalThis.fetch;
   const previousSessionFile = process.env.TTL_SESSION_FILE;
   process.env.TTL_SESSION_FILE = `/tmp/ttl-live-missing-session-${process.pid}-${Date.now()}`;
@@ -216,7 +219,7 @@ test('a rejected guest reconnect refreshes identity once instead of cycling the 
       status: 200,
       headers: {
         getSetCookie: () => [
-          `ttwid=guest-${suffix}; Path=/; Domain=.tiktok.com`,
+          `ttwid=guest-${suffix}; Max-Age=60; Path=/; Domain=.tiktok.com`,
           `tt_webid_v2=${webId}; Path=/; Domain=.tiktok.com`,
         ],
       },
@@ -237,11 +240,7 @@ test('a rejected guest reconnect refreshes identity once instead of cycling the 
       sockets.push(this);
       cookies.push(options.headers.cookie ?? '');
       socketUrls.push(url);
-      const index = sockets.length;
-      queueMicrotask(() => {
-        if (index === 2) this.#dispatch('close', { code: 1006 });
-        else this.#dispatch('open');
-      });
+      queueMicrotask(() => this.#dispatch('open'));
     }
 
     send(_data: string | ArrayBuffer | ArrayBufferView): void {}
@@ -286,19 +285,20 @@ test('a rejected guest reconnect refreshes identity once instead of cycling the 
         reject(error);
       });
     });
+    clock += 61_000;
     sockets[0]?.closeWith(1000);
     await reconnected;
 
     assert.equal(fetchCalls, 2, 'refresh should bootstrap exactly one new guest jar');
     assert.deepEqual(cookies, [
       'ttwid=guest-one; tt_webid_v2=7999000000000000001',
-      'ttwid=guest-one; tt_webid_v2=7999000000000000001',
       'ttwid=guest-two; tt_webid_v2=7999000000000000002',
     ]);
     assert.match(signedInputs[0] ?? '', /device_id=7999000000000000001/);
-    assert.match(signedInputs[2] ?? '', /device_id=7999000000000000002/);
+    assert.match(signedInputs[1] ?? '', /device_id=7999000000000000002/);
     live.disconnect();
   } finally {
+    Date.now = now;
     globalThis.fetch = previousFetch;
     if (previousSessionFile === undefined) delete process.env.TTL_SESSION_FILE;
     else process.env.TTL_SESSION_FILE = previousSessionFile;
@@ -340,7 +340,7 @@ test('an authenticated handshake refusal stops reconnecting with the same sessio
 
   const live = new TikTokLive('@someone', {
     roomId: '7300000000000000001',
-    sessionCookie: 'sessionid=test; tt_webid_v2=7999000000000000001',
+    sessionCookie: 'ttwid=fixture; sessionid=test; tt_webid_v2=7999000000000000001',
     fetchGifts: false,
     fetchRoomInfo: false,
     reconnect: { attempts: 4, initialMs: 0, maxMs: 0 },
@@ -378,7 +378,7 @@ class LifecycleSocket {
 }
 function lifecycleClient(): TikTokLive {
   return new TikTokLive('someone', {
-    roomId: '7300', sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    roomId: '7300', sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     signer: { sign: (url) => url },
     WebSocketImpl: LifecycleSocket as unknown as WebSocketConstructor,
     reconnect: { initialMs: 5, maxMs: 5, attempts: 2 },
@@ -443,7 +443,7 @@ test('a signer that disconnects cannot create a socket after cancellation', asyn
   class Socket { constructor() { sockets += 1; } }
   const live = new TikTokLive('@someone', {
     roomId: '7300000000000000001',
-    sessionCookie: 'sessionid=test; tt_webid_v2=7999000000000000001',
+    sessionCookie: 'ttwid=fixture; sessionid=test; tt_webid_v2=7999000000000000001',
     fetchGifts: false,
     fetchRoomInfo: false,
     signer: { sign(url) { live.disconnect(); return url; } },
@@ -463,7 +463,7 @@ test('disconnect aborts an in-flight room discovery request', async () => {
     });
   };
   const live = new TikTokLive('someone', {
-    sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     signer: { sign: (url) => url }, WebSocketImpl: LifecycleSocket as unknown as WebSocketConstructor,
   });
   try {
@@ -479,7 +479,7 @@ test('disconnect aborts an in-flight room discovery request', async () => {
 test('optional reconnect jitter stays within its configured ceiling', async () => {
   assert.throws(() => new TikTokLive('someone', { reconnectJitter: NaN }), /reconnectJitter/);
   const live = new TikTokLive('someone', {
-    roomId: '7300', sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    roomId: '7300', sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     signer: { sign: (url) => url }, WebSocketImpl: LifecycleSocket as unknown as WebSocketConstructor,
     reconnect: { initialMs: 10, maxMs: 12, attempts: 2 }, reconnectJitter: 1,
   });
@@ -498,7 +498,7 @@ test('direct async delivery ACKs before callbacks and terminates on queue satura
   let sends = 0;
   class Socket extends LifecycleSocket { override send(): void { sends++; } }
   const live = new TikTokLive('someone', {
-    roomId: '7300', sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    roomId: '7300', sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     signer: { sign: (url) => url }, WebSocketImpl: Socket as unknown as WebSocketConstructor,
     eventDelivery: { capacity: 1 },
   });
@@ -539,7 +539,7 @@ test('cancelled signer initialization cannot replace a newer retained context', 
     return { sign: (url: string) => `${url}&context=${context}` } as unknown as import('../dist/signer.js').Signer;
   };
   const live = new TikTokLive('someone', {
-    roomId: '7300', sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    roomId: '7300', sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     WebSocketImpl: Socket as unknown as WebSocketConstructor,
   });
   try {
@@ -594,7 +594,7 @@ test('ACK write-buffer saturation terminates the direct connection without anoth
     terminate(): void { terminated++; }
   }
   const live = new TikTokLive('someone', {
-    roomId: '7300', sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    roomId: '7300', sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     signer: { sign: (url) => url }, WebSocketImpl: Socket as unknown as WebSocketConstructor,
     maxBufferedBytes: 1024,
   });
@@ -616,7 +616,7 @@ test('ACK write-buffer saturation terminates the direct connection without anoth
 
 test('enter-room write rejection fails connection without an unhandled open callback exception', async () => {
   const live = new TikTokLive('someone', {
-    roomId: '7300', sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    roomId: '7300', sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     signer: { sign: (url) => url }, WebSocketImpl: LifecycleSocket as unknown as WebSocketConstructor,
     maxBufferedBytes: 1,
   });
@@ -629,11 +629,19 @@ test('enter-room write rejection fails connection without an unhandled open call
 test('an enter-room send exception rejects connect and cleans up the socket', async () => {
   class Socket extends LifecycleSocket { override send(): void { throw new Error('synthetic send failure'); } }
   const live = new TikTokLive('someone', {
-    roomId: '7300', sessionCookie: 'sessionid=test', fetchGifts: false, fetchRoomInfo: false,
+    roomId: '7300', sessionCookie: 'ttwid=fixture; sessionid=test', fetchGifts: false, fetchRoomInfo: false,
     signer: { sign: (url) => url }, WebSocketImpl: Socket as unknown as WebSocketConstructor,
   });
   await assert.rejects(live.connect(), /synthetic send failure/);
   assert.equal(live.connected, false);
   assert.equal(live.deliveryMetrics().writeBufferRejections, 0);
   live.disconnect();
+});
+
+test('a supplied jar without ttwid fails before any discovery or signing', async () => {
+  for (const sessionCookie of ['sessionid=test', 'ttwid= ; sessionid_ss=test', 'msToken=test']) {
+    const live = new TikTokLive('someone', { sessionCookie, signer: { sign() { assert.fail('signed'); } } });
+    await assert.rejects(live.connect(), /ttwid/);
+    live.disconnect();
+  }
 });

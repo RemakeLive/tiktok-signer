@@ -113,10 +113,10 @@ fn missing_values_are_observable_without_rejecting_legitimate_partial_gifts() {
 #[test]
 fn wire_schema_missing_malformed_and_typed_decode_failures_are_distinct() {
     // A descriptor-less method with valid wire normalises structurally:
-    // `Normalized` status with a Wire event, still flagged unknown-schema
-    // in diagnostics below via `schema_known`.
+    // `RawWire` status with a Wire event (raw, never normalized), still
+    // flagged unknown-schema in diagnostics below via `schema_known`.
     let wire = decode_event_envelope("WebcastFutureMessage", 1, false, &[8, 42]);
-    assert_eq!(wire.normalization_status, Status::Normalized);
+    assert_eq!(wire.normalization_status, Status::RawWire);
     assert!(wire.event.is_wire());
     assert!(!wire.diagnostics().schema_known);
     assert_eq!(wire.raw_payload(), [8, 42]);

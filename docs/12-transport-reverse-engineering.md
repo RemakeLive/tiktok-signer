@@ -6,6 +6,11 @@ no devtools** — building it from first principles rather than copying one the 
 Read [11](11-webview-removal.md) first for how the browser-free signer works and what it already
 does.
 
+The August examples below show the Rust compatibility profile. The
+[October player fixture](../fixtures/research/player-transport-v1.json) records
+`frontierSign` with `X-Bogus`, now the direct client default. See the [audit](../LIVE-AUDIT.md) for the two-profile
+comparison and the [implementation plan](21-live-coverage-plan.md) for remaining gaps.
+
 ## Answered, 2026-08-18: the client builds the URI itself
 
 The socket URI is constructible from first principles, and `im/fetch` is not on the path at all.
@@ -90,7 +95,8 @@ not misreported as WebSocket failures.
 The production Node client now bootstraps this guest identity automatically when neither an explicit
 cookie nor a stored cookie jar is present. The jar is memory-only, reused by discovery, the signer,
 and the socket, and is never printed or persisted. Authenticated `sessionCookie` behavior remains
-unchanged. The Rust live server still has its separate authenticated-session boundary.
+unchanged. Both Rust servers now support guest bootstrap. Their session selection
+rules differ as described in [Providing a session](../README.md#providing-a-session).
 
 ### Keeping it from silently rotting
 

@@ -136,14 +136,14 @@ impl SessionManager {
         self.snapshot().cookies.to_cookie_string()
     }
 
-    /// Spawn a refresh that survives caller cancellation: even if the triggering request
-    /// times out, the bootstrap completes and later requests use the fresh identity.
-    pub fn spawn_refresh_guest(
-        self: &Arc<Self>,
-        generation: u64,
-    ) -> tokio::task::JoinHandle<Result<SessionSnapshot, SessionError>> {
-        let this = self.clone();
-        tokio::spawn(async move { this.refresh_guest(generation).await })
+    /// Refresh before I/O only when the issuing server supplied a deadline.
+    /// Permission errors, challenges and disconnected sockets never rotate credentials.
+    pub async fn current(&self) -> Result<SessionSnapshot, SessionError> {
+        let snapshot = self.snapshot();
+        if snapshot.cookies.ttwid_expired() {
+            return self.refresh_guest(snapshot.generation).await;
+        }
+        Ok(snapshot)
     }
 
     /// Refresh a guest identity unless another request already replaced `generation`.
@@ -161,6 +161,9 @@ impl SessionManager {
         }
 
         let identity = (self.bootstrapper)().await?;
+        if !identity.cookies.has_required_for_ws() || identity.cookies.is_authenticated() {
+            return Err(IdentityError::NoCookies.into());
+        }
         let signer_factory = self.signer_factory.clone();
         let cookies = identity.cookies.clone();
         let signer = tokio::task::spawn_blocking(move || signer_factory.as_ref()(&cookies))
@@ -250,12 +253,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_guest_session_rejection_refreshes_once_and_retries() {
+    async fn concurrent_guest_expiry_refreshes_once_before_signing() {
         let bootstraps = Arc::new(AtomicUsize::new(0));
         let signer_builds = Arc::new(AtomicUsize::new(0));
         let manager = Arc::new(
             SessionManager::guest(
-                jar("old"),
+                {
+                    let mut expired = jar("old");
+                    expired.set_ttwid_expiry(std::time::UNIX_EPOCH);
+                    expired
+                },
                 bootstrapper("new", bootstraps.clone()),
                 cookie_aware_factory(signer_builds.clone()),
             )
@@ -274,6 +281,26 @@ mod tests {
         assert_eq!(signer_builds.load(Ordering::SeqCst), 2);
         assert_eq!(manager.snapshot().cookies.get("ttwid"), Some("new"));
         assert_eq!(manager.snapshot().generation, 1);
+    }
+
+    #[tokio::test]
+    async fn login_requirement_and_invalid_replacements_do_not_change_identity() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let manager = Arc::new(
+            SessionManager::guest(
+                jar("old"),
+                bootstrapper("", calls.clone()),
+                cookie_aware_factory(Arc::new(AtomicUsize::new(0))),
+            )
+            .unwrap(),
+        );
+        let result = SessionedSigner::new(manager.clone())
+            .sign_room("1".into())
+            .await;
+        assert!(matches!(result, Err(SignFailure::Refused(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(manager.refresh_guest(0).await.is_err());
+        assert_eq!(manager.snapshot().generation, 0);
     }
 
     #[tokio::test]

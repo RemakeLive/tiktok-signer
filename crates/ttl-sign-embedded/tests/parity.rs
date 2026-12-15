@@ -7,9 +7,10 @@
 //! portability problem that can be lived with.
 //!
 //! Needs the signing bundle, which is deliberately not vendored — it is TikTok's, and a public
-//! static asset. Without it the test skips rather than failing: a fresh clone must be able to run
-//! `cargo test` offline. A bundle with a different digest also skips, because the recorded
-//! signatures belong to one bundle version.
+//! static asset. Without `TTL_BUNDLE` (and without `/tmp/webmssdk.js`) the test skips rather than
+//! failing: a fresh clone must be able to run `cargo test` offline. But when `TTL_BUNDLE` *is* set
+//! there is no skip: a missing file or a digest mismatch fails the test, because an operator who
+//! pointed the suite at a bundle is asking it to prove signing works.
 //!
 //! ```sh
 //! curl -s -o /tmp/webmssdk.js \
@@ -41,10 +42,22 @@ const CASES: [(SigningProduct, &str); 3] = [
 ];
 
 fn bundle_path() -> Option<PathBuf> {
-    let path = std::env::var("TTL_BUNDLE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp/webmssdk.js"));
+    if let Some(raw) = std::env::var_os("TTL_BUNDLE") {
+        // Explicitly configured: never skip silently.
+        let path = PathBuf::from(raw);
+        assert!(
+            path.is_file(),
+            "TTL_BUNDLE is set but no bundle exists at {}",
+            path.display()
+        );
+        return Some(path);
+    }
+    let path = PathBuf::from("/tmp/webmssdk.js");
     path.is_file().then_some(path)
+}
+
+fn bundle_explicitly_configured() -> bool {
+    std::env::var_os("TTL_BUNDLE").is_some()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -90,6 +103,10 @@ async fn quickjs_signs_exactly_what_v8_signed() {
     let source = std::fs::read_to_string(&bundle).expect("read the bundle");
     let recorded = recorded();
     if sha256_hex(source.as_bytes()) != recorded["bundle_sha256"] {
+        assert!(
+            !bundle_explicitly_configured(),
+            "TTL_BUNDLE points at a bundle that is not the recorded 1.0.0.388 bundle"
+        );
         eprintln!("skipped: the bundle is not the one the signatures were recorded from");
         return;
     }

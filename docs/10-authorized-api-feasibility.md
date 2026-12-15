@@ -1,14 +1,20 @@
 # 10 — Authorized API feasibility
 
-Question this answers: can any **officially authorized** TikTok API replace the WebView-signed
-`/webcast/im/fetch/` path this project reverse-engineers, so that native signing convergence
-stops being on the critical path?
+## Can Login Kit provide the LIVE event stream?
 
-Short answer: **no official surface exposes real-time LIVE webcast events** (chat, gifts, likes,
-member joins, room state). Every "TikTok LIVE API" that does is a third-party reverse-engineered
-library or a paid managed service in the same category as this project — not a TikTok-sanctioned
-product. The authorized surfaces cover profiles, published videos, and content posting, none of
-which carry the live event stream.
+As of 2026-12-15, the [public scopes](https://developers.tiktok.com/docs/en/tiktok-api-scopes)
+do not document access to real-time room chat, gifts, likes, joins or room state
+through ordinary user OAuth. The listed LIVE partner scopes cover daily creator
+statistics and reporting partner events. Neither supplies a live room feed.
+
+[Desktop Login Kit](https://developers.tiktok.com/docs/en/login-kit-desktop)
+is useful for linking a profile in the host application. Its access token is scoped
+to approved APIs. It cannot be assumed to authorize room creation, RTMP credentials
+or moderation. Keep viewer sessions, OAuth and creator credentials separate.
+See the [coverage and integration plan](21-live-coverage-plan.md).
+
+The following product notes are from the August 2026 review. Confirm current
+eligibility with TikTok before relying on them.
 
 ## Authorized surfaces and what they cover
 
@@ -39,24 +45,13 @@ own profile and their published (VOD) video metadata — `id`, `title`, `duratio
 real-time event capability, and it only ever sees the authorizing user's own account, not an
 arbitrary creator's live room.
 
-## Why this matters for the signing workstream
+## Current transport
 
-There is no authorized shortcut that removes the WebView oracle. The live event stream this project
-targets is reachable, today, only through the signed `/webcast/im/fetch/` + WebSocket path, which is
-exactly why the WebView remains the reference signer and why native signing stays unsupported until
-it converges (see [09](09-signing-research.md)). If the goal is durable access to live events, the
-realistic authorized routes are business/partnership channels with TikTok, not a public API — and
-those are a product/legal decision, not an engineering one.
-
-## Practical implication
-
-- Keep the WebView oracle as the supported signer. Do not treat any public API as a drop-in
-  replacement for it — none exposes the data.
-- If a use case only needs **published** content or profile data (not live events), the Display API
-  (per-user OAuth) or the Research API (if eligible) is the correct, sanctioned path and avoids
-  signing entirely. Route those needs there rather than through the webcast signer.
-- Anything requiring the live event stream at scale, sanctioned, points to a TikTok partnership
-  conversation rather than an API integration.
+The [WebView was removed](11-webview-removal.md). The viewer path uses
+[direct WebSocket transport](12-transport-reverse-engineering.md) with an embedded
+signer. It does not require an interactive login or a signed HTTP fetch.
+For sanctioned access beyond the documented scopes, confirm the specific
+capabilities with TikTok before implementing a creator provider.
 
 ## Sources
 
@@ -64,6 +59,3 @@ those are a product/legal decision, not an engineering one.
 - [TikTok Display API — getting started](https://developers.tiktok.com/doc/display-api-get-started/)
 - [TikTok Login Kit overview](https://developers.tiktok.com/doc/login-kit-overview)
 - [TikTok scopes overview](https://developers.tiktok.com/doc/scopes-overview)
-
-_Reviewed August 2026. The absence of an official live-events API is a point-in-time finding; TikTok's
-developer surface changes, so re-check the developer portal before acting on it._

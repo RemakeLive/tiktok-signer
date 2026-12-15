@@ -13,17 +13,24 @@ fn future_method_and_field_keep_metadata_wire_and_raw() {
     assert_eq!(e.schema.fields[1].value, SchemaValue::Varint(42));
     let f = decode_event_envelope("WebcastFutureMessage", u64::MAX, true, &p);
     // Descriptor-less but syntactically valid: the bounded structural wire
-    // representation is the normalized form, while the raw envelope (and
+    // representation is raw (never normalized), while the raw envelope (and
     // schema view) still retain the original payload/fields.
-    assert_eq!(f.support(), EventSupport::Normalized);
+    assert_eq!(f.support(), EventSupport::Raw);
+    assert_eq!(
+        f.normalization_status,
+        ttl_live_events::NormalizationStatus::RawWire
+    );
+    assert!(f.normalized().is_none());
+    assert!(f.to_json(JsonMode::Normalized).is_none());
     assert!(f.event.is_wire());
     assert_eq!(f.raw_payload(), p);
-    let normalized: serde_json::Value =
-        serde_json::from_str(&f.to_json(JsonMode::Normalized).unwrap()).unwrap();
-    assert_eq!(normalized["type"], "wire");
-    assert_eq!(normalized["method"], "WebcastFutureMessage");
-    // Normalized JSON renders numbers as strings (precision-safe contract).
-    assert_eq!(normalized["fields"][1]["number"], "999");
+    // Full JSON still exposes the canonical wire event (numbers as strings).
+    let full_f: serde_json::Value =
+        serde_json::from_str(&f.to_json(JsonMode::Full).unwrap()).unwrap();
+    assert_eq!(full_f["support"], "raw");
+    assert_eq!(full_f["normalized"]["type"], "wire");
+    assert_eq!(full_f["normalized"]["method"], "WebcastFutureMessage");
+    assert_eq!(full_f["normalized"]["fields"][1]["number"], "999");
     let j: serde_json::Value = serde_json::from_str(&e.to_json(JsonMode::Full).unwrap()).unwrap();
     assert_eq!(j["messageId"], u64::MAX.to_string());
     assert_eq!(j["wireFields"][1]["number"], 999);
@@ -87,8 +94,8 @@ fn oversized_event_retains_bounded_prefix_and_truncation() {
 }
 #[test]
 fn captured_schema_only_events_are_available_in_full_json() {
-    // `WebcastSystemMessage` is schema-backed but still unmodelled, so
-    // its events are schema-only: the Full JSON still carries their data.
+    // `WebcastSystemMessage` now has a semantic normaliser; its events
+    // are normalized while the Full JSON still carries their data.
     use prost::Message;
     let p = ttl_live_proto::webcast::im::WebcastSystemMessage {
         message: "notice content".to_owned(),
@@ -96,7 +103,13 @@ fn captured_schema_only_events_are_available_in_full_json() {
     }
     .encode_to_vec();
     let e = decode_event_envelope("WebcastSystemMessage", 1, false, &p);
-    assert_eq!(e.support(), EventSupport::Schema);
+    assert_eq!(e.support(), EventSupport::Normalized);
+    assert_eq!(
+        e.event,
+        ttl_live_events::LiveEvent::System(ttl_live_events::SystemEvent {
+            message: "notice content".to_owned(),
+        })
+    );
     assert!(!e.schema.fields.is_empty());
     assert!(!e.to_json(JsonMode::Full).unwrap().contains("\"data\":{}"));
 }

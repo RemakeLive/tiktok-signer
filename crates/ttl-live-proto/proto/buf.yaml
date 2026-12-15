@@ -1,0 +1,4 @@
+version: v2
+modules:
+  - path: v3
+  - path: local

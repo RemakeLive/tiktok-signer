@@ -53,13 +53,17 @@ positive proof the signing is correct.
 SDK with `wsDirect: "1"` and a `socketHost`, and the SDK then builds and signs the socket URI itself:
 
 ```text
-wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?<query>&X-Gnarly=<sig>
+wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?<query>&X-Bogus=<sig>
 ```
 
-where the signature is `registerWsSigner()` over the query bytes. There is no `push_server` to
-obtain, so the URI is constructible from first principles — `cargo run -p ttl-live-discovery
---example live-check` ends in decoded chat, and `tiktok-live-connector` runs against the local sign
-server. `im/fetch` still runs in the player under `fetchBeforeWsSuccess`, as a best-effort first page
+The Rust and Node direct clients default to `frontierSign`, matching the
+[October player fixture](fixtures/research/player-transport-v1.json).
+The compatibility profile uses `registerWsSigner` and `X-Gnarly`. Both worked in
+the [October audit](LIVE-AUDIT.md) and the direct API validates either form.
+
+The client builds the URI directly. `cargo run -p ttl-live-discovery --example live-check`
+decodes chat, and `tiktok-live-connector` runs against the local sign server. The player
+also runs `im/fetch` under `fetchBeforeWsSuccess` as a best-effort first page
 of messages, which is why it can answer 200 with zero bytes to a request with nothing wrong with it.
 
 Three long-standing claims were withdrawn on the way there, all in
@@ -96,8 +100,7 @@ cargo run -p ttl-sign-server --bin ttl-sign-replay-server --features replay
 
 The Rust live API is explicit and needs the signing bundle. It can use an operator-supplied account
 session, but it also bootstraps TikTok's guest `ttwid` identity in memory when no session is
-configured. The older headless sign server remains account-session oriented; the Node package has
-its own anonymous guest path before opening the same direct socket.
+configured. The headless sign server and Node package also support guest connections.
 
 ```sh
 curl -s -o /tmp/webmssdk.js \
@@ -109,8 +112,9 @@ cargo run -p ttl-sign-server --bin ttl-sign-headless-server --features headless
 When TikTok rotates the bundle, validate and pin a replacement with
 `node scripts/update-webmssdk.mjs --version <version> --write`. The script checks the SHA-256,
 size, compressed VM payload, and required `frontierSign`/`registerWsSigner` entry points before
-updating the runtime pin; use `--expected-sha256` when a digest has already been independently
-verified.
+updating the Rust, Worker, Node, Java and Android pins. Use `--expected-sha256`
+when a digest has already been independently verified. Review and regenerate
+the parity vectors before accepting a new release.
 
 Signing runs in-process, in a QuickJS engine held warm: the same sandbox source, no `node` on the
 host and no process per signature. The Node subprocess signer was removed on 2026-08-19; what used
@@ -229,7 +233,7 @@ Every row measured with no browser, no display, and no captured artefact.
 | Discover live channels | `/api/search/live/full/` as JSON. Unsigned. |
 | `unique_id` → `room_id` | Unsigned. |
 | Room info and gift table | Unsigned — neither endpoint verifies a signature (`verify-probe.mjs`). |
-| Build the socket URL | From first principles: the player's own query, signed with `registerWsSigner`. |
+| Build the socket URL | From first principles: the player's own query, signed with `frontierSign`. |
 | Open the socket | Empty jar: refused with 1006. Fresh `/live` guest jar: 101, `im_enter_room`, and public events without `sessionid`. |
 | Receive and decode frames | 203 frames and 555 events in a 150-second soak. |
 | Reconnect after a close | Re-signs and reopens; a refusal is reported rather than retried. |
@@ -307,21 +311,20 @@ while let Some(message) = stream.next_message().await { … }
 
 ### Handling every event
 
-Nothing is ever dropped. `live-check` labels high-frequency events with short names and every
+`live-check` labels high-frequency events with short names and every
 other normalized method with its `Webcast*` method name. Two labels still say that there is no
 semantic live-event model:
 
 | Label | Meaning | Fix |
 |---|---|---|
-| `type=wire` | Method has no descriptor in the pinned v3 schema; retained as bounded structural wire fields (numbers/types only, no invented meanings) | Re-pin the schema to normalise it semantically |
+| `type=wire` | Method has no descriptor in the pinned v3 schema; retained as bounded structural wire fields (numbers/types only, no invented meanings) | Verify a descriptor and add a tested normalizer |
 | `type=Unknown` (serde `unknown`) | Synthetic/transport record, or a live-event payload that could not be read | Transport records are intentional; malformed event bytes need investigation |
 
-Every schema-backed batch method in the pinned schema has an explicit `LiveEvent` normaliser.
-The three remaining schema-backed `Unknown` methods are not room events: `WebcastPushFrame` is
-the socket frame, `WebcastImEnterRoomMessage` is the outbound enter-room handshake, and
-`WebcastSystemMessage` is a synthetic transport/control record. They stay `Unknown` by design.
-Valid payloads for descriptor-less methods land in the bounded `LiveEvent::Wire` representation
-(see `ttl_live_events::wire` for the caps and the text/nested heuristics).
+The two transport records are `WebcastPushFrame` and `WebcastImEnterRoomMessage`.
+They stay `Unknown`. The synthetic `WebcastSystemMessage` has a typed model.
+For methods without descriptors, the bounded `LiveEvent::Wire` fallback reports
+`RawWire`. Use Full or Compact JSON for those events. Normalized JSON is absent.
+`WebcastDiggMessage` is a Like alias and retains its incoming name on the envelope.
 
 The schema layer covers all of it. Read any of the schema's methods by field name, without
 a hand-written struct per message type:
@@ -338,21 +341,21 @@ if let Some(user) = event.message("user") {
 Accessors exist on both events and nested messages, so walking `user.badge.name` meets the
 same API at each level. Asking for the wrong shape returns `None` rather than panicking.
 
-When `is_known()` is `false`, TikTok shipped a message type newer than the pinned schema. The
-event is still decoded — fields keep their wire numbers and values, only the names are
-missing, which `live-check` shows as `#1=<60 bytes>`. To name them, move the pin with
-`scripts/update-tiktok-protos.sh <commit>`.
+When `is_known()` is `false`, the pinned schema lacks a descriptor for the method.
+Valid wire fields remain accessible by number within decoder limits. The
+[retained replay](LIVE-AUDIT.md#december-2026-replay) separates structural coverage from
+typed events. Changing the upstream pin alone cannot supply semantic normalizers.
 
-The Node package also generates and uses TypeScript bindings from the same vendored tree. After an
-explicit schema update, run `cd packages/tiktok-live && npm run proto:generate`; generation never
-downloads schemas at build time.
+Node and Java generate bindings from the same two schema roots. Run
+`cd packages/tiktok-live && npm run generate` after changing either root.
+Node exposes the full room catalog through `decodeWebcastEvent(method, payload)`.
 
 ### Schema coverage
 
-`ttl-live-proto` builds the pinned TikTok Webcast **v3** schemas into generated protobuf
-bindings plus descriptors for 730 message types, 64 of them addressable as `Webcast*` methods.
-61 of those are batch live-event methods with explicit stable normalisers; the other 3 are the
-synthetic/transport records described above. The dynamic listener in `ttl-live-events` exposes
+The upstream v3 tree plus the local extensions provide **775 message types**,
+including **82 registered Webcast methods**. Rust normalizes 80 room methods
+plus the Digg alias. All 1,356 observations in the [retained replay](LIVE-AUDIT.md#december-2026-replay)
+now have typed events. The dynamic listener also exposes
 known field names and values while retaining unknown fields structurally; the generated types
 are also available under `ttl_live_proto::v3` for trusted, explicit decoding.
 
@@ -424,9 +427,9 @@ jar-less handshake to `/webcast/im/ws_proxy/ws_reuse_supplement/` is refused bef
 same direct socket then opens and delivers public events without `sessionid`. The Node package does
 this bootstrap automatically and keeps the jar in memory.
 
-`sessionid` *is* the account. When it is supplied, the client preserves that authenticated/custom
-cookie mode; when it is absent, the guest connection is anonymous. An account is not a fix for rate
-limiting — pace the connections instead.
+A nonempty `sessionid` or `sessionid_ss` marks an exported account session.
+The marker cannot prove that the account is still authorized. Treat rate limits
+and verification challenges as terminal for the current attempt.
 
 ### Providing a session
 
@@ -440,9 +443,12 @@ printf 'sessionid=...; sessionid_ss=...; sid_tt=...; ttwid=...' \
   > "$XDG_CONFIG_HOME/ttl-signer/session"
 ```
 
-`TTL_SESSION_FILE` changes the path. `sessionid` remains necessary for authenticated Rust/server
-transport today. The Node package can listen anonymously using its automatic guest bootstrap; the
-headless Rust server has not yet been given that HTTP cookie-jar flow.
+Both Rust services accept a viewer jar from `TTL_SESSION_FILE`. The direct API
+also accepts `TTL_SESSION_COOKIE`. Supply a nonempty `ttwid` in either mode.
+A guest jar has no account marker. The headless server renews guests every
+30 minutes by default (`TTL_GUEST_REFRESH_MINUTES=0` disables the timer).
+The API renews a guest whose server-supplied cookie deadline has elapsed.
+Keep creator credentials and OAuth tokens out of both services.
 
 ## Usage
 
@@ -485,7 +491,7 @@ variables, and sessions in production.
 |---|---|
 | [00 — Research](docs/00-research.md) | Connection flow and signing boundaries |
 | [01 — Architecture](docs/01-architecture.md) | Crates, threading model, and design decisions |
-| [02 — Roadmap](docs/02-roadmap.md) | Phases, deliverables, and acceptance criteria |
+| [02 — Roadmap](docs/02-roadmap.md) | Historical WebView and headless migration phases |
 | [03 — Sign-server specification](docs/03-spec-sign-server.md) | HTTP endpoints and client compatibility |
 | [04 — WebView bridge specification](docs/04-spec-webview-bridge.md) | *Historical.* The IPC contract of the removed browser |
 | [05 — WebSocket client specification](docs/05-spec-websocket-client.md) | URI construction, headers, heartbeat, acknowledgements, and reconnection |
@@ -499,11 +505,12 @@ variables, and sessions in production.
 | [13 — Embedded runtime](docs/13-embedded-runtime.md) | Which JS engine can run the signer in-process, measured |
 | [17 — Performance audit](docs/17-performance-audit.md) | Verified issues, regression checks and benchmark measurements |
 | [18 — Resource configuration](docs/18-live-resource-configuration.md) | Queue capacities, overload behavior, callback ownership and metrics |
+| [21 — LIVE coverage plan](docs/21-live-coverage-plan.md) | Viewer reliability, event gaps, OAuth and creator integration boundaries |
 
 ## Summary
 
-1. The socket URL is built from first principles and signed with `registerWsSigner`, the way the
-   live player builds its own. No page, no capture, no `im/fetch`.
+1. The Rust default builds the direct socket URL and signs it with `frontierSign`.
+   No page, no capture, no `im/fetch`.
 2. Discovery is unsigned; the socket needs a session and a signature.
 3. No Euler API and no native X-Gnarly implementation is required — the real bundle runs headless.
 4. `scripts/headless/player-audit.mjs` re-reads the player's transport facts and fails when they

@@ -24,6 +24,7 @@ jni = ["dep:jni"]
 live = ["dep:ttl-live-core", "dep:ttl-live-events", "dep:tokio"]
 
 [dependencies]
+sha2.workspace = true
 ttl-sign-core = { workspace = true }
 ttl-live-core = { workspace = true, optional = true }
 ttl-live-events = { workspace = true, optional = true }
@@ -40,6 +41,3 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 # builds keep the fast prebuilt path; see docs/14-android-signing.md.
 [target.'cfg(target_os = "android")'.dependencies]
 rquickjs = { version = "0.14", features = ["bindgen"] }
-
-[dev-dependencies]
-sha2 = { workspace = true }

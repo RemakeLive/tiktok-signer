@@ -349,6 +349,7 @@ mod tests {
         for method in [
             "WebcastChatMessage",
             "WebcastLiveIntroMessage",
+            "WebcastUpdateShareRevenueNoticeMessage",
             "WebcastGiftPanelUpdateMessage",
             "WebcastGiftDynamicRestrictionMessage",
             "WebcastLinkMicLayoutStateMessage",
@@ -361,13 +362,9 @@ mod tests {
         }
     }
 
-    /// Two methods in the capture resolve in *no* schema — neither v3 nor the
-    /// retired snapshot ever described them. That is not a regression, and it is
-    /// the case the dynamic decoder exists for: they still decode, with wire
-    /// numbers and values but no field names.
     #[test]
     fn methods_absent_from_every_schema_stay_unresolved() {
-        assert!(schema_for_method("WebcastUpdateShareRevenueNoticeMessage").is_none());
+        assert!(schema_for_method("WebcastFutureMessage").is_none());
         // Not a `Webcast*` name at all, so it cannot be a method lookup.
         assert!(schema_for_method("RoomMessage").is_none());
     }

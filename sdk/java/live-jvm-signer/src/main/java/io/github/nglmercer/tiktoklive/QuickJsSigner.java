@@ -37,6 +37,14 @@ public final class QuickJsSigner implements AutoCloseable {
     }
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    // Package tests can exercise the queue with a blocking task. Production
+    // initialization still goes through the pinned native engine.
+    @FunctionalInterface
+    interface SigningTask {
+        String sign(String url, SignProduct product) throws Exception;
+    }
+
+    private final SigningTask task;
     private final String bundle;
     private final boolean pinned;
     private String cookie = "";
@@ -75,6 +83,16 @@ public final class QuickJsSigner implements AutoCloseable {
 
     // Determinism is intentionally available only to package tests.
     QuickJsSigner(String bundle, boolean pinned, Duration timeout, int capacity) {
+        this(bundle, pinned, timeout, capacity, null);
+    }
+
+    QuickJsSigner(SigningTask task, Duration timeout, int capacity) {
+        this("test", false, timeout, capacity, java.util.Objects.requireNonNull(task));
+    }
+
+    private QuickJsSigner(
+            String bundle, boolean pinned, Duration timeout, int capacity, SigningTask task) {
+        this.task = task == null ? (url, product) -> initialize().sign(url, product) : task;
         if (bundle == null
                 || bundle.isBlank()
                 || timeout.isNegative()
@@ -140,7 +158,7 @@ public final class QuickJsSigner implements AutoCloseable {
                             return;
                         }
                         try {
-                            String signed = initialize().sign(url, product.wire);
+                            String signed = task.sign(url, product.wire);
                             if (signed == null || signed.isEmpty())
                                 throw new IllegalStateException();
                             result.complete(new SignedUrl(signed));

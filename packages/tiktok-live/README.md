@@ -54,21 +54,32 @@ with bounded backoff. No browser, login, or persisted guest cookie is needed.
 
 The empty jar is still refused by the socket (typically as close code 1006); that is different from
 the guest jar. If TikTok returns no usable guest cookie, `GuestSessionError` reports
-`BOOTSTRAP_NO_COOKIES` (or a classified HTTP/network bootstrap failure). A guest handshake refusal
-during reconnect triggers at most one fresh guest bootstrap and signer rebuild; if that also fails,
-the client stops instead of cycling the same identity. A supplied `sessionCookie` or a non-empty
-session file continues to be used unchanged, and a deterministic handshake refusal stops its
-reconnect loop as well.
+`BOOTSTRAP_NO_COOKIES` or a classified HTTP/network failure. On reconnect, a guest
+whose cookie deadline has elapsed gets a fresh signer and cookie together. A handshake
+refusal stops the attempt. Explicit jars require `ttwid` and remain caller-owned.
+The runtime verifies local bundle files and downloads against the reviewed SHA-256.
+Only pass trusted code to the `bundleSource` injection option.
 
 ## Events
 
-`chat`, `gift`, `like`, `member`, `social`, `roomUser`, and `unknown`. Every event is also emitted
-on `event`.
+The compact listeners are `chat`, `emoteChat`, `gift`, `like`, `member`, `social` and
+`roomUser`. Every observation also fires `event`. Other messages arrive on `unknown`
+with intact bytes. Use the typed decoder for all 80 room schemas and the Digg alias.
 
-Measured over 45 seconds of a 35,000-viewer room: 534 chats, 108 members, 48 likes, 22 room-user
-updates, 21 socials, 9 gifts, and 26 unmodelled messages — all of them link-mic or gift-panel
-internals. Those arrive as `unknown` with `payload` intact, so decoding one yourself needs nothing
-from this package but the bytes.
+```ts
+import { decodeWebcastEvent } from 'ttl-live';
+
+live.on('unknown', ({ method, payload }) => {
+  const event = decodeWebcastEvent(method, payload);
+  if (event?.method === 'WebcastCommentTrayMessage') {
+    console.log(event.message.count.toString());
+  }
+});
+```
+
+`webcastMethods` lists the accepted names. The protobuf view retains 64-bit values
+as bigint. Unknown names, transport records, malformed data and inputs over 1 MiB
+return undefined. Preserve the original bytes for replay.
 
 Gifts are enriched from the room's gift table, because a repeat message omits its own detail block:
 `giftName` and `diamondCount` are filled in, and `streakable` says whether summing every message
@@ -78,6 +89,7 @@ would double-count what the sender spent.
 
 ```js
 new TikTokLive(uniqueId, {
+  signingProduct: 'frontier', // use 'ws' for the compatibility profile
   sessionCookie,        // optional; otherwise stored jar, then anonymous guest bootstrap
   roomId,               // skip the lookup if you already know it
   fetchGifts: true,     // ~2.6 MB, once per connection

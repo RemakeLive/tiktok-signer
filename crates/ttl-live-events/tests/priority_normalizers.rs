@@ -5410,6 +5410,8 @@ fn synthetic_and_transport_methods_keep_the_unknown_fallback() {
         "{event:?}"
     );
 
+    // `WebcastSystemMessage` gained a semantic normaliser (cheap
+    // spectator coverage); the transport frame above stays Unknown.
     let payload = ttl_live_proto::webcast::im::WebcastSystemMessage {
         message: "system".to_owned(),
         ..Default::default()
@@ -5417,9 +5419,8 @@ fn synthetic_and_transport_methods_keep_the_unknown_fallback() {
     .encode_to_vec();
     assert_eq!(
         decode_event("WebcastSystemMessage", &payload),
-        LiveEvent::Unknown {
-            method: "WebcastSystemMessage".to_owned(),
-            payload,
-        }
+        LiveEvent::System(ttl_live_events::SystemEvent {
+            message: "system".to_owned(),
+        })
     );
 }

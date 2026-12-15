@@ -22,6 +22,7 @@
 //! to it. Requests go over a channel and replies come back on a oneshot, which keeps the
 //! [`UrlSigner`] signature — an async `sign(&str)` — exactly as it was.
 
+use sha2::{Digest, Sha256};
 use std::marker::PhantomData;
 use std::sync::mpsc;
 use std::sync::{
@@ -40,6 +41,8 @@ pub use quickjs::QuickJs;
 /// The sandbox, flattened into one script. Generated; see the module docs.
 pub(crate) const BOOTSTRAP: &str = include_str!("../bootstrap.js");
 
+pub use ttl_sign_core::PINNED_BUNDLE_SHA256;
+
 /// The most entropy an engine hands the sandbox in one draw.
 ///
 /// Bundle 1.0.0.388 draws none at all — `tests/entropy.rs` measures it — so this is a ceiling on a
@@ -54,6 +57,12 @@ pub(crate) const MAX_RANDOM_BYTES: usize = 8192;
 pub trait Engine: Sized {
     /// For error messages, so a failure names the engine that produced it.
     const NAME: &'static str;
+
+    /// Expected SHA-256 of the bundle bytes this engine may load, or `None`
+    /// to skip verification (test doubles). When `Some`, signer construction
+    /// hashes the bundle actually loaded and fails closed on mismatch,
+    /// before any worker thread is spawned.
+    const EXPECTED_BUNDLE_SHA256: Option<&'static str> = None;
 
     /// Start an engine, install the sandbox, and load `bundle` under `options` (a [`Profile`] as
     /// JSON). Returns only once the bundle is ready to sign.
@@ -117,6 +126,31 @@ pub enum EmbeddedError {
     Bundle(String),
     #[error("the signer thread stopped")]
     Stopped,
+    /// The bundle bytes do not match the pinned digest. Construction fails
+    /// before the worker spawns; repin deliberately (re-record the fixture).
+    #[error("bundle SHA-256 mismatch: expected {expected}, got {actual}")]
+    BundleDigestMismatch { expected: String, actual: String },
+}
+
+/// Hex SHA-256 of `bytes`.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Fail closed unless `bundle` hashes to `expected`.
+fn verify_bundle_digest(bundle: &str, expected: &str) -> Result<(), EmbeddedError> {
+    let actual = sha256_hex(bundle.as_bytes());
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(EmbeddedError::BundleDigestMismatch {
+            expected: expected.to_string(),
+            actual,
+        })
+    }
 }
 
 /// A signature request for the worker thread.
@@ -199,7 +233,9 @@ impl<E: Engine + 'static> Signer<E> {
     /// Returns once the bundle is loaded and `byted_acrawler.init` has run, so a constructed signer
     /// is a working one — a caller never discovers a broken bundle on its first live request.
     pub fn new(bundle: impl Into<String>, profile: Profile) -> Result<Self, EmbeddedError> {
-        Self::with_product(bundle, profile, SigningProduct::WsDirect)
+        // Default follows the served player fixture (`frontierSign` → `X-Bogus`);
+        // `with_product` remains the explicit override for `registerWsSigner`.
+        Self::with_product(bundle, profile, SigningProduct::FrontierSign)
     }
 
     /// As [`Signer::new`], with the product this signer applies by default.
@@ -232,6 +268,10 @@ impl<E: Engine + 'static> Signer<E> {
             ));
         }
         let bundle = bundle.into();
+        // Fail closed on a rotated bundle before any worker thread exists.
+        if let Some(expected) = E::EXPECTED_BUNDLE_SHA256 {
+            verify_bundle_digest(&bundle, expected)?;
+        }
         let options = profile.to_json();
         let (requests, incoming) = tokio::sync::mpsc::channel::<Request>(config.queue_capacity);
         let counters = Arc::new(Counters::default());
@@ -507,6 +547,48 @@ mod tests {
         assert_eq!(product_arg(SigningProduct::FetchPatch), "fetch");
         assert_eq!(product_arg(SigningProduct::FrontierSign), "frontier");
         assert_eq!(product_arg(SigningProduct::WsDirect), "ws");
+    }
+
+    #[test]
+    fn bundle_digest_verification_accepts_only_the_pinned_bytes() {
+        let digest = sha256_hex(b"pinned-bytes");
+        assert!(verify_bundle_digest("pinned-bytes", &digest).is_ok());
+        let error = verify_bundle_digest("rotated-bytes", &digest).unwrap_err();
+        match &error {
+            EmbeddedError::BundleDigestMismatch { expected, actual } => {
+                assert_eq!(expected, &digest);
+                assert_eq!(actual, &sha256_hex(b"rotated-bytes"));
+            }
+            other => panic!("expected digest mismatch, got {other:?}"),
+        }
+        // The real bundle is not the pinned one, so construction must fail closed.
+        assert!(matches!(
+            verify_bundle_digest("not javascript", PINNED_BUNDLE_SHA256),
+            Err(EmbeddedError::BundleDigestMismatch { .. })
+        ));
+    }
+
+    /// Construction itself fails closed: no worker is spawned for a wrong bundle.
+    #[test]
+    fn construction_rejects_a_non_pinned_bundle() {
+        match EmbeddedSigner::new("not javascript", Profile::default()) {
+            Ok(_) => panic!("a non-pinned bundle must fail closed"),
+            Err(error) => assert!(matches!(error, EmbeddedError::BundleDigestMismatch { .. })),
+        }
+    }
+
+    /// The compile-time pin and the recorded fixture must agree, or the parity
+    /// test and runtime verification would be checking different bundles.
+    #[test]
+    fn the_pinned_digest_matches_the_recorded_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/research/pinned-signatures-1.0.0.388.json");
+        let text = std::fs::read_to_string(&path).expect("read the recorded fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            fixture["bundle_sha256"].as_str(),
+            Some(PINNED_BUNDLE_SHA256)
+        );
     }
 
     /// The sandbox has to be the one in `scripts/headless`, not a copy that drifted from it.

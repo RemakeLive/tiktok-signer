@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "snake_case")]
 pub enum NormalizationStatus {
     Normalized,
+    /// Bounded structural `LiveEvent::Wire` for descriptor-less methods.
+    /// Raw, never counted as normalized.
+    RawWire,
     UnsupportedMethod,
     MalformedWire,
     DecodeError,
@@ -50,6 +53,10 @@ pub struct EventDiagnostics {
 pub struct AuditReport {
     pub batches: u64,
     pub events: u64,
+    /// All events, including methods excluded by the cardinality bound.
+    pub normalization: BTreeMap<NormalizationStatus, u64>,
+    /// A subset of raw_wire events cut short by structural retention caps.
+    pub truncated_wire: u64,
     pub untracked_methods: u64,
     pub methods: BTreeMap<String, MethodAudit>,
 }
@@ -82,6 +89,17 @@ impl AuditReport {
         self.batches += 1;
         self.events += batch.events.len() as u64;
         for event in &batch.events {
+            *self
+                .normalization
+                .entry(event.normalization_status)
+                .or_default() += 1;
+            self.truncated_wire += u64::from(matches!(
+                event.event,
+                crate::LiveEvent::Wire {
+                    truncated: true,
+                    ..
+                }
+            ));
             // Do not let future methods or gigantic method names grow telemetry without bound.
             if event.method().len() > 256
                 || (!self.methods.contains_key(event.method()) && self.methods.len() >= 256)

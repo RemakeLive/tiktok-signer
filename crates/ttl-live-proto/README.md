@@ -20,7 +20,10 @@ Schemas are never fetched at build time. To move the pin:
 scripts/update-tiktok-protos.sh <commit>
 ```
 
-The Node package generates its TypeScript bindings directly from this same original tree with
+The sibling `proto/local/` holds Studio extensions with field provenance alongside
+the definitions. The Rust build stages both roots and rejects filename collisions.
+Java and Buf use those same roots. Never place local edits inside `proto/v3/`.
+The Node package generates its TypeScript bindings from these trees with
 `protoc-gen-es`. The two compatibility renames in `build.rs` are only needed for Rust identifier
 collisions during Prost generation; they are not applied to the vendored files or to TypeScript
 generation.

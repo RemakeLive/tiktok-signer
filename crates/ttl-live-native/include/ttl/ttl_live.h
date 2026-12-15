@@ -28,7 +28,7 @@ typedef void (*ttl_batch_callback_t)(void *userdata, const ttl_batch_t *batch);
 typedef void (*ttl_state_callback_t)(void *userdata, ttl_connection_state_t state, const char *detail, size_t detail_len);
 typedef void (*ttl_error_callback_t)(void *userdata, const ttl_error_info_t *error);
 /* create copies all input strings. It prepares a warm in-process signer from
- * trusted explicit JS source when explicit cookies are present; otherwise it
+ * the SHA-256 pinned bundle when explicit cookies (including ttwid) are present. Otherwise it
  * prepares the signer after guest identity acquisition. NULL on failure: inspect ttl_last_error_code.
  * connect is asynchronous and resolves uniqueId with existing discovery.
  * Each client has an independent worker/runtime/signer; no process connection

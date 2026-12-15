@@ -327,6 +327,9 @@ pub(crate) fn tiktok_request(descriptor: &ConnectionDescriptor) -> Result<Reques
         ));
     }
     let invalid = || ApiError::Internal("live descriptor headers are invalid".into());
+    if !ttl_sign_core::CookieJar::parse(&descriptor.cookies).has_required_for_ws() {
+        return Err(invalid());
+    }
     // The signed query carries raw spaces (the signature covers the unencoded bytes and
     // servers percent-decode before verifying — the Node `ws` path relies on the same).
     // Encode them for the wire; everything else passes through byte-identical.

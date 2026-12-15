@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -22,21 +21,20 @@ class QuickJsSignerTest {
             "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300000000000000001&aid=1988&version_code=180800";
     private static final String FETCH_URL =
             "https://webcast.tiktok.com/webcast/im/fetch/?aid=1988&room_id=7300000000000000001";
-    private static final String FAKE =
-            "window.byted_acrawler={init:function(){},registerWsSigner:function(){var i=0;return"
-                + " function(){return {'X-Gnarly':String(++i)}}}};";
-
-    @BeforeAll
-    static void requireNativeEngine() {
-        String library =
-                System.getProperty(
-                        "tiktok.live.native.library", System.getenv("TTL_NATIVE_LIBRARY"));
-        assumeTrue(library != null && !library.isBlank(), "QuickJS JNI library required");
+    private static QuickJsSigner.SigningTask blocked(CountDownLatch started) {
+        return (url, product) -> {
+            started.countDown();
+            new CountDownLatch(1).await();
+            throw new AssertionError("waiting task was not interrupted");
+        };
     }
 
     @Test
     void warmContextAndConcurrentRequests() throws Exception {
-        try (var signer = new QuickJsSigner(FAKE, true, Duration.ofSeconds(30), 16)) {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        try (var signer = new QuickJsSigner(
+                (url, product) -> url + "&X-Gnarly=" + calls.incrementAndGet(),
+                Duration.ofSeconds(30), 16)) {
             var first = signer.sign(URL, QuickJsSigner.Product.WS);
             var second = signer.sign(URL, QuickJsSigner.Product.WS);
             assertEquals(URL + "&X-Gnarly=1", first.get(40, TimeUnit.SECONDS).url());
@@ -49,7 +47,8 @@ class QuickJsSignerTest {
     void failureIsRedactedAndRetiresSigner() {
         try (var signer =
                 new QuickJsSigner(
-                        "throw new Error('secret-cookie')", false, Duration.ofSeconds(30), 16)) {
+                        (url, product) -> { throw new IllegalStateException("secret-cookie"); },
+                        Duration.ofSeconds(30), 16)) {
             var failure =
                     assertThrows(
                             CompletionException.class,
@@ -63,7 +62,7 @@ class QuickJsSignerTest {
 
     @Test
     void timeoutRetiresWedgedContext() {
-        try (var signer = new QuickJsSigner("while(true){}", true, Duration.ofMillis(500), 1)) {
+        try (var signer = new QuickJsSigner(blocked(new CountDownLatch(1)), Duration.ofMillis(500), 1)) {
             long started = System.nanoTime();
             assertThrows(
                     CompletionException.class,
@@ -77,7 +76,7 @@ class QuickJsSignerTest {
 
     @Test
     void closeIsIdempotent() {
-        var signer = new QuickJsSigner(FAKE, false, Duration.ofSeconds(30), 16);
+        var signer = new QuickJsSigner((url, product) -> url, Duration.ofSeconds(30), 16);
         signer.close();
         signer.close();
         assertThrows(
@@ -86,13 +85,10 @@ class QuickJsSignerTest {
 
     @Test
     void closingBusySignerCancelsTaskAndReleasesWorkers() throws Exception {
-        // Loads, then wedges on the first signature: close must interrupt QuickJS mid-call.
-        String wedged =
-                "window.byted_acrawler={init:function(){},registerWsSigner:function(){"
-                        + "return function(){while(true){}}}};";
-        var signer = new QuickJsSigner(wedged, true, Duration.ofSeconds(60), 1);
+        var started = new CountDownLatch(1);
+        var signer = new QuickJsSigner(blocked(started), Duration.ofSeconds(60), 1);
         var pending = signer.sign(URL, QuickJsSigner.Product.WS);
-        Thread.sleep(300);
+        assertTrue(started.await(5, TimeUnit.SECONDS));
         signer.close();
         assertTrue(pending.isDone());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
@@ -109,6 +105,8 @@ class QuickJsSignerTest {
     @Test
     @EnabledIfEnvironmentVariable(named = "TTL_BUNDLE", matches = ".+")
     void freshContextParityAgainstRecordedSignaturesForEveryProduct() throws Exception {
+        assumeTrue(System.getProperty("tiktok.live.native.library", System.getenv("TTL_NATIVE_LIBRARY")) != null,
+                "QuickJS JNI library required");
         Path bundle = Path.of(System.getenv("TTL_BUNDLE"));
         byte[] bytes = Files.readAllBytes(bundle);
         var recorded =
