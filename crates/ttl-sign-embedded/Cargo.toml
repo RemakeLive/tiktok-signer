@@ -12,7 +12,7 @@ ttl-live-discovery = { workspace = true }
 
 rand = { workspace = true }
 sha2 = { workspace = true }
-rquickjs = { version = "0.14" }
+rquickjs = { version = "0.15" }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 
