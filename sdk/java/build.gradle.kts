@@ -33,12 +33,12 @@ subprojects {
             publications { create<MavenPublication>("library") {
                 from(components["java"])
                 artifactId = "tiktok-$moduleName"
-                pom { name.set(artifactId); description.set("TikTok LIVE Java SDK"); url.set("https://github.com/nglmercer/tiktok-signer")
+                pom { name.set(artifactId); description.set("TikTok LIVE Java SDK"); url.set("https://github.com/RemakeLive/tiktok-signer")
                     licenses {
                         license { name.set("MIT"); url.set("https://opensource.org/licenses/MIT") }
                         if (moduleName == "live-client") license {
                             name.set("Modified AGPL-3.0 with additional permissions (protobuf bindings)")
-                            url.set("https://github.com/nglmercer/tiktok-signer/blob/main/crates/ttl-live-proto/LICENSE.upstream")
+                            url.set("https://github.com/RemakeLive/tiktok-signer/blob/main/crates/ttl-live-proto/LICENSE.upstream")
                         }
                     }
                 }
