@@ -1,0 +1,237 @@
+namespace ttl_blood
+
+/// Blood implementation of TikTok LIVE's protobuf transport envelope.
+/// Field numbers mirror `ttl-sign-core/src/proto.rs`; unknown fields are ignored.
+pub struct PushFrame {
+    pub seq_id: u64 = 0,
+    pub log_id: u64 = 0,
+    pub service: u64 = 0,
+    pub method: u64 = 0,
+    pub headers: Vec<(str, str)> = [],
+    pub payload_encoding: str = "",
+    pub payload_type: str = "",
+    pub payload: Vec<u8> = [],
+}
+
+pub struct WebcastMessage {
+    pub method: str = "",
+    pub payload: Vec<u8> = [],
+    pub message_id: u64 = 0,
+    pub message_type: u64 = 0,
+    pub offset: u64 = 0,
+    pub is_history: bool = false,
+}
+
+pub struct EventBatch {
+    pub messages: Vec<WebcastMessage> = [],
+    pub cursor: str = "",
+    pub internal_ext: str = "",
+    pub need_ack: bool = false,
+}
+
+priv const FRAME_SEQ_ID: u32 = 1
+priv const FRAME_LOG_ID: u32 = 2
+priv const FRAME_SERVICE: u32 = 3
+priv const FRAME_METHOD: u32 = 4
+priv const FRAME_HEADERS: u32 = 5
+priv const FRAME_PAYLOAD_ENCODING: u32 = 6
+priv const FRAME_PAYLOAD_TYPE: u32 = 7
+priv const FRAME_PAYLOAD: u32 = 8
+
+priv const BATCH_MESSAGES: u32 = 1
+priv const BATCH_CURSOR: u32 = 2
+priv const BATCH_INTERNAL_EXT: u32 = 5
+priv const BATCH_NEED_ACK: u32 = 9
+
+priv const MESSAGE_METHOD: u32 = 1
+priv const MESSAGE_PAYLOAD: u32 = 2
+priv const MESSAGE_ID: u32 = 3
+priv const MESSAGE_TYPE: u32 = 4
+priv const MESSAGE_OFFSET: u32 = 5
+priv const MESSAGE_IS_HISTORY: u32 = 6
+
+priv fn write_u64(mut w: proto.Writer, field: u32, value: u64) {
+    if value != 0 { w.uint64(proto.FieldNumber(field), value) }
+}
+
+priv fn write_string(mut w: proto.Writer, field: u32, value: str) {
+    if !value.is_empty() { w.string(proto.FieldNumber(field), value) }
+}
+
+priv fn write_bytes(mut w: proto.Writer, field: u32, value: [u8]) {
+    if value.len() > 0 { w.bytes(proto.FieldNumber(field), value) }
+}
+
+priv fn write_map_entry(mut w: proto.Writer, field: u32, key: str, value: str) {
+    let entry = proto.Writer.new()
+    entry.string(1, key)
+    entry.string(2, value)
+    let bytes = entry.finish()
+    w.bytes(proto.FieldNumber(field), bytes.view_of())
+}
+
+priv fn read_u64_or_zero(r: proto.Reader, data: [u8], field: proto.Field) -> u64 {
+    if field.wire() != proto.WireType.Varint { return 0 }
+    match try r.uint64(data, field) {
+        .Ok(value) => value,
+        .Err(_) => 0,
+    }
+}
+
+priv fn read_string_or_empty(r: proto.Reader, data: [u8], field: proto.Field) -> str {
+    if field.wire() != proto.WireType.LengthDelimited { return "" }
+    match try r.string(data, field) {
+        .Ok(value) => value,
+        .Err(_) => "",
+    }
+}
+
+priv fn decode_map_entry(data: [u8]) -> Option<(str, str)> fails { proto.Error } {
+    let r = proto.Reader.new(data, proto.Options.standard())?
+    let key: Option<str> = .None
+    let value = ""
+    while r.next(data)? is .Some(field) {
+        if field.number() == 1 {
+            key = .Some(read_string_or_empty(r, data, field))
+        } else if field.number() == 2 {
+            value = read_string_or_empty(r, data, field)
+        }
+    }
+    match key {
+        .Some(k) => .Some((k, value)),
+        .None => .None,
+    }
+}
+
+pub fn decode_push_frame(data: [u8]) -> PushFrame fails { proto.Error } {
+    let r = proto.Reader.new(data, proto.Options.standard())?
+    let out = PushFrame {}
+    while r.next(data)? is .Some(field) {
+        match field.number() {
+            1 => out.seq_id = read_u64_or_zero(r, data, field),
+            2 => out.log_id = read_u64_or_zero(r, data, field),
+            3 => out.service = read_u64_or_zero(r, data, field),
+            4 => out.method = read_u64_or_zero(r, data, field),
+            5 => {
+                let nested = r.bytes_view(data, field)?
+                match decode_map_entry(nested)? {
+                    .Some(pair) => out.headers.push(move pair),
+                    .None => (),
+                }
+            },
+            6 => out.payload_encoding = read_string_or_empty(r, data, field),
+            7 => out.payload_type = read_string_or_empty(r, data, field),
+            8 => out.payload = r.bytes(data, field)?,
+            _ => (),
+        }
+    }
+    out
+}
+
+pub fn encode_push_frame(frame: PushFrame) -> Vec<u8> {
+    let w = proto.Writer.new()
+    write_u64(mut w, FRAME_SEQ_ID, frame.seq_id)
+    write_u64(mut w, FRAME_LOG_ID, frame.log_id)
+    write_u64(mut w, FRAME_SERVICE, frame.service)
+    write_u64(mut w, FRAME_METHOD, frame.method)
+    for pair in frame.headers {
+        write_map_entry(mut w, FRAME_HEADERS, pair.0, pair.1)
+    }
+    write_string(mut w, FRAME_PAYLOAD_ENCODING, frame.payload_encoding)
+    write_string(mut w, FRAME_PAYLOAD_TYPE, frame.payload_type)
+    write_bytes(mut w, FRAME_PAYLOAD, frame.payload.view_of())
+    w.finish()
+}
+
+pub fn compress_type(frame: PushFrame) -> Option<str> {
+    for pair in frame.headers {
+        if pair.0 == "compress_type" { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+pub fn is_message(frame: PushFrame) -> bool {
+    frame.payload_type == "msg"
+}
+
+pub fn ack_for_batch(frame: PushFrame, internal_ext: str) -> PushFrame {
+    PushFrame {
+        log_id: frame.log_id,
+        payload_encoding: "pb",
+        payload_type: "ack",
+        payload: std.bytes.of_str(internal_ext),
+    }
+}
+
+/// Legacy player ACK: empty extension is sent as `-`.
+pub fn ack(frame: PushFrame, internal_ext: str) -> PushFrame {
+    if internal_ext.is_empty() { ack_for_batch(frame, "-") } else { ack_for_batch(frame, internal_ext) }
+}
+
+pub fn enter_room(room_id: u64) -> PushFrame {
+    let payload = proto.Writer.new()
+    payload.uint64(1, room_id)
+    payload.uint64(4, 12)
+    payload.string(5, "audience")
+    payload.string(9, "0")
+    let bytes = payload.finish()
+    PushFrame { payload_encoding: "pb", payload_type: "im_enter_room", payload: bytes }
+}
+
+pub fn heartbeat(room_id: u64, sequence_id: u64) -> PushFrame {
+    let payload = proto.Writer.new()
+    payload.uint64(1, room_id)
+    payload.uint64(2, sequence_id)
+    let bytes = payload.finish()
+    PushFrame { payload_encoding: "pb", payload_type: "hb", payload: bytes }
+}
+
+pub fn decode_webcast_message(data: [u8]) -> WebcastMessage fails { proto.Error } {
+    let r = proto.Reader.new(data, proto.Options.standard())?
+    let out = WebcastMessage {}
+    while r.next(data)? is .Some(field) {
+        match field.number() {
+            1 => out.method = read_string_or_empty(r, data, field),
+            2 => out.payload = r.bytes(data, field)?,
+            3 => out.message_id = read_u64_or_zero(r, data, field),
+            4 => out.message_type = read_u64_or_zero(r, data, field),
+            5 => out.offset = read_u64_or_zero(r, data, field),
+            6 => out.is_history = read_u64_or_zero(r, data, field) != 0,
+            _ => (),
+        }
+    }
+    out
+}
+
+pub fn decode_event_batch(data: [u8]) -> EventBatch fails { proto.Error } {
+    let r = proto.Reader.new(data, proto.Options.standard())?
+    let out = EventBatch {}
+    while r.next(data)? is .Some(field) {
+        match field.number() {
+            1 => {
+                let nested = r.bytes_view(data, field)?
+                out.messages.push(decode_webcast_message(nested)?)
+            },
+            2 => out.cursor = read_string_or_empty(r, data, field),
+            5 => out.internal_ext = read_string_or_empty(r, data, field),
+            9 => out.need_ack = read_u64_or_zero(r, data, field) != 0,
+            _ => (),
+        }
+    }
+    out
+}
+
+/// Payload of a `msg` frame after the compression declared in its headers.
+/// Raw and unknown compression values pass through unchanged, matching the Rust transport fallback.
+pub fn message_payload(frame: PushFrame) -> Vec<u8> fails { std.compress.gzip.Error } {
+    match compress_type(frame) {
+        .Some(kind) => {
+            if kind == "gzip" {
+                std.compress.gzip.decompress(frame.payload.view_of(), 16_777_216)?
+            } else {
+                frame.payload.clone()
+            }
+        },
+        .None => frame.payload.clone(),
+    }
+}

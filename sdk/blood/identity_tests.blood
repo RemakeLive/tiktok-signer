@@ -1,0 +1,28 @@
+namespace ttl_blood
+
+test "guest identity extracts only cookie pairs and enforces guest transport state" {
+    provide { std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_IDENTITY_TEST_SENTINEL") is .None
+        let headers = http.ClientHeaders.new()
+        headers.append("Set-Cookie", "ttwid=guest-device; Path=/; Secure; HttpOnly")?
+        headers.append("Set-Cookie", "tt_webid_v2=1234567890123456789; Path=/")?
+        headers.append("Set-Cookie", "msToken=secret-token; Path=/")?
+        let identity = guest_identity_from_response(200, headers)?
+        assert identity.cookies.has_required_for_ws()
+        assert !identity.cookies.is_authenticated()
+        assert identity.device_id == .Some("1234567890123456789")
+        assert identity.cookies.redacted() == "ttwid=[REDACTED]; tt_webid_v2=[REDACTED]; msToken=[REDACTED]"
+        assert identity.cookies.to_cookie_string() == "ttwid=guest-device; tt_webid_v2=1234567890123456789; msToken=secret-token"
+
+        let missing = http.ClientHeaders.new()
+        missing.append("Set-Cookie", "tt_webid=123; Path=/")?
+        let refused = try guest_identity_from_response(200, missing)
+        assert refused is .Err(_)
+
+        let account = http.ClientHeaders.new()
+        account.append("Set-Cookie", "ttwid=guest-device; Path=/")?
+        account.append("Set-Cookie", "sessionid=account-secret; Path=/")?
+        let exported = try guest_identity_from_response(200, account)
+        assert exported is .Err(_)
+    }
+}

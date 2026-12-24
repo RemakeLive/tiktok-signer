@@ -42,7 +42,7 @@ jobs:
           BLOOD_CC: clang-18
         run: |
           blood check
-          blood lint signer.blood main.blood signer_tests.blood
+          blood lint signer.blood transport.blood cookies.blood identity.blood live.blood main.blood signer_tests.blood transport_tests.blood cookie_tests.blood identity_tests.blood
       - name: Test the Blood SDK against the real pinned bundle
         working-directory: sdk/blood
         env:
@@ -61,3 +61,4 @@ jobs:
           signed="$(/tmp/ttl-blood-sign 7300000000000000001)"
           case "$signed" in *X-Gnarly=*) ;; *) exit 1 ;; esac
           unset signed
+          scripts/e2e_probe.sh /tmp/ttl-blood-sign

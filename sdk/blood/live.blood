@@ -1,0 +1,151 @@
+namespace ttl_blood
+
+/// Blood LIVE socket client: application enter-room, heartbeat, ACK and event-batch extraction
+/// over `pkg/http`'s pure-Blood RFC 6455 WebSocket client. Errors are classified without
+/// echoing URLs, cookies, signer diagnostics, or payload bytes.
+pub struct LiveClient {
+    priv conn: http.WsConn,
+    priv room_id: u64,
+    priv heartbeat_seq: u64,
+    priv last_heartbeat_ns: u64,
+}
+
+@derive(Copy)
+pub enum LiveError {
+    Timeout,
+    Transport,
+    Protocol,
+    Decode,
+    Compression,
+}
+
+@derive(Copy)
+pub struct LiveOptions {
+    pub allow_insecure: bool = false,
+    pub allow_private_ips: bool = false,
+    pub connect_timeout_ms: u64 = 10_000,
+}
+
+pub enum LiveRead {
+    Batch(EventBatch),
+    Closed,
+    Error(LiveError),
+}
+
+priv fn live_deadline(ms: u64) -> u64 needs { std.sys.Clock } {
+    http.read_deadline(std.sys.Clock.now(), ms)
+}
+
+priv fn send_push_frame(mut client: LiveClient, frame: PushFrame, timeout_ms: u64) -> ()
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { http.WsConnError } {
+    let bytes = encode_push_frame(frame)
+    client.conn.send_binary(bytes.view_of(), live_deadline(timeout_ms))?
+}
+
+priv fn send_push_frame_quiet(mut client: LiveClient, frame: PushFrame, timeout_ms: u64) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    try {
+        send_push_frame(mut client, frame, timeout_ms)?
+        true
+    } catch {
+        http.WsConnError.Transport(_) | http.WsConnError.Protocol(_) => false,
+    }
+}
+
+priv fn send_live_heartbeat(mut client: LiveClient) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if !send_push_frame_quiet(mut client, heartbeat(client.room_id, client.heartbeat_seq), 5_000) { return false }
+    client.heartbeat_seq += 1
+    client.last_heartbeat_ns = std.sys.Clock.now()
+    true
+}
+
+/// Opens a signed direct socket URL. `cookie_header` is secret and must already be serialized
+/// without Set-Cookie attributes; `user_agent` must match the signing profile.
+pub fn LiveClient.connect(
+    signed_url: str,
+    cookie_header: str,
+    user_agent: str,
+    room_id: u64,
+    options: LiveOptions = LiveOptions {},
+) -> LiveClient
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { http.WsConnError } {
+    let conn = http.WsConn.connect(
+        signed_url,
+        [("Cookie", cookie_header.clone()), ("User-Agent", user_agent.clone()), ("Origin", "https://www.tiktok.com")],
+        .None,
+        http.WsDialConfig {
+            allow_insecure: options.allow_insecure,
+            allow_private_ips: options.allow_private_ips,
+            connect_timeout_ms: options.connect_timeout_ms,
+        },
+    )?
+    let client = LiveClient {
+        conn,
+        room_id,
+        heartbeat_seq: 1,
+        last_heartbeat_ns: std.sys.Clock.now(),
+    }
+    match try send_push_frame(mut client, enter_room(room_id), 10_000) {
+        .Ok(_) => client,
+        .Err(err) => {
+            LiveClient.close(move client, 1_000)
+            fail err
+        },
+    }
+}
+
+/// Reads the next `msg` batch. Control frames are handled by the WebSocket layer; transport
+/// frames other than `msg` are discarded. A batch requiring ACK is acknowledged before return.
+pub fn LiveClient.next_batch(mut client: LiveClient, timeout_ms: u64) -> LiveRead
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let end = live_deadline(timeout_ms)
+    loop {
+        if std.sys.Clock.now() >= end { return LiveRead.Error(LiveError.Timeout) }
+        if std.sys.Clock.now() - client.last_heartbeat_ns >= 10_000_000_000 {
+            if !send_live_heartbeat(mut client) { return LiveRead.Error(LiveError.Transport) }
+        }
+        let event = try {
+            client.conn.next_event(http.read_deadline(std.sys.Clock.now(), 1_000))?
+        } catch {
+            http.WsConnError.Transport(http.FetchError.Timeout {}) => { continue },
+            http.WsConnError.Transport(_) => return LiveRead.Error(LiveError.Transport),
+            http.WsConnError.Protocol(_) => return LiveRead.Error(LiveError.Protocol),
+        }
+        match event {
+            .Some(http.WsEvent.Message(http.WsMessage.Binary(bytes))) => {
+                let frame = match try decode_push_frame(bytes.view_of()) {
+                    .Ok(value) => value,
+                    .Err(_) => return LiveRead.Error(LiveError.Decode),
+                }
+                if !is_message(frame) { continue }
+                let payload = match try message_payload(frame) {
+                    .Ok(value) => value,
+                    .Err(_) => return LiveRead.Error(LiveError.Compression),
+                }
+                let batch = match try decode_event_batch(payload.view_of()) {
+                    .Ok(value) => value,
+                    .Err(_) => return LiveRead.Error(LiveError.Decode),
+                }
+                if batch.need_ack {
+                    if !send_push_frame_quiet(mut client, ack(frame, batch.internal_ext), 5_000) {
+                        return LiveRead.Error(LiveError.Transport)
+                    }
+                }
+                return LiveRead.Batch(batch)
+            },
+            .Some(http.WsEvent.Closed(_)) => return LiveRead.Closed,
+            .Some(_) => continue,
+            .None => return LiveRead.Closed,
+        }
+    }
+}
+
+/// Gracefully closes the socket and consumes the client exactly once.
+pub fn LiveClient.close(move client: LiveClient, timeout_ms: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let LiveClient { conn, .. } = client
+    conn.close(http.WsClose.normal(), timeout_ms)
+}

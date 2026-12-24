@@ -1,0 +1,65 @@
+namespace ttl_blood
+
+priv fn fixture_value(key: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let text = std.sys.Fs.read_text("../../fixtures/events/transport-parity.json")?
+    let doc = std.json.Value.parse(text)?
+    let value = doc.get(key)?
+    value.as_str() ?? ""
+}
+
+priv fn fixture_hex(key: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    std.enc.hex_decode_vec(fixture_value(key)?)?
+}
+
+test "push frame encoding matches the repository transport parity fixture" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_TRANSPORT_TEST_SENTINEL") is .None
+        let room = std.num.parse_u64(fixture_value("roomId")?)?
+        let enter_hex = std.enc.hex_str(encode_push_frame(enter_room(room)).view_of())
+        assert enter_hex == fixture_value("enter")?
+        let heartbeat_hex = std.enc.hex_str(encode_push_frame(heartbeat(room, 0)).view_of())
+        assert heartbeat_hex == fixture_value("heartbeat")?
+    }
+}
+
+test "push frame decoding, ACK encoding, and event batch extraction match fixture semantics" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_TRANSPORT_TEST_SENTINEL") is .None
+        let incoming_bytes = fixture_hex("incoming")?
+        let incoming = decode_push_frame(incoming_bytes.view_of())?
+        assert incoming.log_id == std.num.parse_u64(fixture_value("logId")?)?
+        assert incoming.payload_type == "msg"
+        assert incoming.payload_encoding == "pb"
+        assert is_message(incoming)
+
+        let ack_hex = std.enc.hex_str(encode_push_frame(ack(incoming, "fixture-ext")).view_of())
+        assert ack_hex == fixture_value("ack")?
+        let ack_empty_hex = std.enc.hex_str(encode_push_frame(ack(incoming, "")).view_of())
+        assert ack_empty_hex == fixture_value("ackEmpty")?
+
+        let batch = decode_event_batch(message_payload(incoming).view_of())?
+        assert batch.messages.len() == 13
+        assert batch.messages[0].method == "RoomMessage"
+        assert batch.messages[1].method == "WebcastLiveIntroMessage"
+        assert batch.messages[2].method == "WebcastChatMessage"
+        assert batch.messages[12].method == "WebcastGiftPanelUpdateMessage"
+    }
+}
+
+test "message_payload decompresses gzip batches and passes raw payloads through" {
+    provide { std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_TRANSPORT_TEST_SENTINEL") is .None
+        let raw: Vec<u8> = [0x0au8, 0x03u8, 0x0au8, 0x01u8, 0x6du8]
+        let compressed = std.compress.gzip.compress(raw.view_of())
+        let zipped = PushFrame {
+            headers: [("compress_type", "gzip")],
+            payload_type: "msg",
+            payload: compressed,
+        }
+        let plain = message_payload(zipped)?
+        assert std.bytes.eq(plain.view_of(), raw.view_of())
+        let untouched = PushFrame { payload_type: "msg", payload: raw }
+        let copied = message_payload(untouched)?
+        assert std.bytes.eq(copied.view_of(), [0x0au8, 0x03u8, 0x0au8, 0x01u8, 0x6du8])
+    }
+}

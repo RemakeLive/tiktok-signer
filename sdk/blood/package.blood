@@ -2,7 +2,7 @@ Package {
     name: "ttl_blood"
     version: "0.1.0"
     entry: "ttl_blood.main"
-    caps: [.Fs, .Env, .Stdio]
+    caps: [.Fs, .Env, .Stdio, .Clock, .Net, .Process, .Random, .Scheduler]
     ffi: Ffi {
         symbols: [
             "ttl_mobile_open",
@@ -18,4 +18,10 @@ Package {
             lib_dirs: ["native"],
         }
     }
+    deps: [Dep { name: "proto", source: .Blood }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

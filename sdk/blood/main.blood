@@ -1,7 +1,104 @@
 namespace ttl_blood
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    provide { TtlMobile } {
+priv fn env_required(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdio } {
+    match std.sys.Env.var(name) {
+        .Some(value) => .Some(value),
+        .None => {
+            std.sys.Stdio.eprintln("missing $name")
+            .None
+        },
+    }
+}
+
+
+priv fn bootstrap() -> u8
+    needs { std.sys.Env, std.sys.Stdio, http.Client, TtlMobile }
+    fails { std.sys.IoError } {
+    let user_agent = std.sys.Env.var("TTL_USER_AGENT") ?? user_agent() ?? ""
+    match try bootstrap_guest_identity(user_agent) {
+        .Ok(identity) => {
+            let signing_header = cookie_header_for_signer(identity.cookies)
+            std.sys.Stdio.write_out("bootstrap ok cookies=${identity.cookies.len()} device_id=${identity.device_id is .Some(_)} authenticated=${identity.cookies.is_authenticated()} header_len=${signing_header.len()} redacted=${identity.cookies.redacted()}\n")?
+            0
+        },
+        .Err(kind) => {
+            let label = match kind {
+                IdentityError.Transport => "transport",
+                IdentityError.Refused => "refused",
+                IdentityError.NoCookies => "no-cookies",
+                IdentityError.InvalidRequest => "invalid-request",
+            }
+            std.sys.Stdio.eprintln("bootstrap failed: $label")
+            1
+        },
+    }
+}
+
+priv fn probe() -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, TtlMobile }
+    fails { std.Malformed, std.Overflow, std.sys.IoError } {
+    let .Some(url) = env_required("TTL_WS_URL") else { return 2 }
+    let .Some(cookies) = env_required("TTL_COOKIES") else { return 2 }
+    let jar = CookieJar.parse(cookies)
+    if !jar.has_required_for_ws() {
+        std.sys.Stdio.eprintln("probe refused: no non-empty ttwid")
+        return 2
+    }
+    let user_agent = std.sys.Env.var("TTL_USER_AGENT") ?? user_agent() ?? ""
+    let room = std.num.parse_u64(std.sys.Env.var("TTL_ROOM") ?? "7300000000000000001")?
+    let insecure = std.sys.Env.var("TTL_ALLOW_INSECURE") == .Some("1")
+    let timeout_ms = std.num.parse_u64(std.sys.Env.var("TTL_PROBE_TIMEOUT_MS") ?? "5000")?
+    let client = match try LiveClient.connect(
+        url,
+        jar.to_cookie_string(),
+        user_agent,
+        room,
+        LiveOptions { allow_insecure: insecure, allow_private_ips: insecure },
+    ) {
+        .Ok(value) => value,
+        .Err(_) => {
+            std.sys.Stdio.eprintln("probe connect failed")
+            return 1
+        },
+    }
+    let read = client.next_batch(timeout_ms)
+    match read {
+        LiveRead.Batch(batch) => {
+            LiveClient.close(move client, 1_000)
+            std.sys.Stdio.write_out("probe batch messages=${batch.messages.len()} need_ack=${batch.need_ack} internal_ext_len=${batch.internal_ext.len()} cursor_len=${batch.cursor.len()}\n")?
+            0
+        },
+        LiveRead.Closed => {
+            LiveClient.close(move client, 1_000)
+            std.sys.Stdio.write_out("probe closed\n")?
+            0
+        },
+        LiveRead.Error(kind) => {
+            let label = match kind {
+                LiveError.Timeout => "timeout",
+                LiveError.Transport => "transport",
+                LiveError.Protocol => "protocol",
+                LiveError.Decode => "decode",
+                LiveError.Compression => "compression",
+            }
+            LiveClient.close(move client, 1_000)
+            std.sys.Stdio.eprintln("probe read failed: $label")
+            1
+        },
+    }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { TtlMobile, http.DnsLookup } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        if mode == "probe" { return probe()? }
+        if mode == "bootstrap" {
+            provide { std.tasks.PoolTasks, http.Client.Live } {
+                return bootstrap()?
+            }
+        }
         let bundle_path = std.sys.Env.var("TTL_BUNDLE") ?? "../../target/webmssdk.js"
         let bundle = std.sys.Fs.read_text(bundle_path)?
         let .Some(signer) = open(bundle, Options { user_agent: user_agent() }) else {

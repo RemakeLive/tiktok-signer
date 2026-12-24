@@ -1,0 +1,63 @@
+namespace ttl_blood
+
+pub struct GuestIdentity {
+    pub cookies: CookieJar,
+    pub device_id: Option<str> = .None,
+}
+
+@derive(Copy)
+pub enum IdentityError {
+    Transport,
+    Refused,
+    NoCookies,
+    InvalidRequest,
+}
+
+/// Parses one `Set-Cookie` header into the jar, dropping every attribute after `;`.
+pub fn CookieJar.accept_set_cookie(mut jar: CookieJar, line: str) {
+    let first_end = line.find(";") ?? line.len()
+    let first = line[0..first_end].trim()
+    let eq = first.find("=") ?? first.len()
+    if eq == 0 || eq >= first.len() { return }
+    jar.set(first[0..eq].trim(), first[eq + 1..].trim())
+}
+
+pub fn CookieJar.from_response_headers(headers: http.ClientHeaders) -> CookieJar {
+    let jar = CookieJar.new()
+    for line in headers.get_all("Set-Cookie") {
+        jar.accept_set_cookie(line)
+    }
+    jar
+}
+
+/// Applies the transport gate to one successful bootstrap response.
+/// This intentionally keeps retry/backoff outside the pure extraction step.
+pub fn guest_identity_from_response(status: u16, headers: http.ClientHeaders) -> GuestIdentity fails { IdentityError } {
+    if status != 200 { fail IdentityError.Refused }
+    let cookies = CookieJar.from_response_headers(headers)
+    if !cookies.has_required_for_ws() || cookies.is_authenticated() { fail IdentityError.NoCookies }
+    GuestIdentity { cookies, device_id: cookies.device_id() }
+}
+
+/// Guest bootstrap equivalent to `ttl-live-discovery`: GET `/live`, follow redirects,
+/// drain the body, retain only cookies, and require guest `ttwid` state.
+pub fn bootstrap_guest_identity(user_agent: str) -> GuestIdentity
+    needs { http.Client }
+    fails { IdentityError } {
+    let request = try {
+        http.ClientRequest.get("https://www.tiktok.com/live")
+            .with_header("user-agent", user_agent)?
+            .with_header("accept-language", "en-US,en;q=0.9")?
+            .with_max_response_bytes(2_097_152)
+    } catch {
+        _ => fail IdentityError.InvalidRequest,
+    }
+    let response = try { http.Client.execute(request)? } catch {
+        _ => fail IdentityError.Transport,
+    }
+    guest_identity_from_response(response.status, response.headers)?
+}
+
+pub fn cookie_header_for_signer(cookies: CookieJar) -> str {
+    cookies.to_cookie_string()
+}

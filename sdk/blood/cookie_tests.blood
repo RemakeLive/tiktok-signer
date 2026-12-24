@@ -1,0 +1,23 @@
+namespace ttl_blood
+
+test "cookie jar parses, replaces, redacts, and evaluates transport requirements" {
+    provide { std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_COOKIE_TEST_SENTINEL") is .None
+        let jar = CookieJar.parse("msToken=abc; tt-target-idc=useast1a; ttwid=xyz; broken; =empty")
+        assert CookieJar.len(jar) == 3
+        assert CookieJar.get(jar, "tt-target-idc") == .Some("useast1a")
+        assert CookieJar.has_required_for_ws(jar)
+        assert !CookieJar.is_authenticated(jar)
+        assert CookieJar.redacted(jar) == "msToken=[REDACTED]; tt-target-idc=[REDACTED]; ttwid=[REDACTED]"
+        assert CookieJar.to_cookie_string(jar) == "msToken=abc; tt-target-idc=useast1a; ttwid=xyz"
+
+        jar.set("ttwid", "next")
+        jar.set("sessionid", "account")
+        assert CookieJar.get(jar, "ttwid") == .Some("next")
+        assert CookieJar.is_authenticated(jar)
+        assert CookieJar.to_cookie_string(jar) == "msToken=abc; tt-target-idc=useast1a; ttwid=next; sessionid=account"
+
+        let empty = CookieJar.parse("ttwid= ")
+        assert !CookieJar.has_required_for_ws(empty)
+    }
+}
