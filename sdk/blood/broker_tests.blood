@@ -1,0 +1,68 @@
+namespace ttl_blood
+
+
+
+test "unique-id normalization matches the broker contract" {
+    provide { std.sys.SystemEnv } {
+    assert normalize_unique_id(" creator ") == .Some("creator")
+        assert normalize_unique_id("@creator") == .Some("creator")
+        assert normalize_unique_id("a.b_c-1") is .None
+        assert normalize_unique_id("a.b_c1") == .Some("a.b_c1")
+        assert normalize_unique_id("@@creator") is .None
+        assert normalize_unique_id("https://tiktok.com/@creator") is .None
+        assert normalize_unique_id("") is .None
+    }
+}
+
+
+
+test "room cache expires invalidates and stays bounded" {
+    provide { std.sys.SystemEnv } {
+    let cache = RoomCache.new(20, 30, 40, 2)
+        cache.put("creator", .Live { room_id: "7300", status: 2, nickname: "Creator" }, 1_000)
+        assert cache.get("creator", 1_019) is .Some(_)
+        assert cache.get("creator", 1_020) is .None
+        cache.put("creator", .Offline { room_id: .Some("7300"), status: 4, nickname: "Creator" }, 1_000)
+        cache.invalidate("creator")
+        assert cache.get("creator", 1_001) is .None
+        cache.put("one", .NotFound, 1_000)
+        cache.put("two", .NotFound, 1_000)
+        cache.put("three", .NotFound, 1_000)
+        assert cache.len(1_001) == 2
+    }
+}
+
+
+
+test "fixed-window request and unique-creator limits share one decision" {
+    provide { std.sys.SystemEnv } {
+    let limiter = RateLimiter.new(2, 1, 10)
+        assert limiter.check("customer", "one", 10_000) is .None
+        let limited_creator = limiter.check("customer", "two", 10_001) ?? RateDecision { retry_after_ms: 0 }
+        assert limited_creator.retry_after_ms > 0
+        assert limiter.check("customer", "one", 10_002) is .None
+        let limited_requests = limiter.check("customer", "one", 10_003) ?? RateDecision { retry_after_ms: 0 }
+        assert limited_requests.retry_after_ms > 0
+        assert limiter.check("customer", "one", 70_003) is .None
+    }
+}
+
+
+
+test "relay tokens are hmac bound to customer creator fingerprint and expiry" {
+    provide { std.sys.SystemEnv } {
+    let issuer = RelayTokenIssuer.new([("secret", "customer")])
+        let fingerprint = api_key_fingerprint("secret")
+        let token = issuer.issue("customer", "creator", fingerprint, 100_000)
+        let verified = issuer.verify(token, "creator", 100_001) ?? ("", "")
+        assert verified.0 == "customer"
+        assert verified.1 == fingerprint
+        assert issuer.verify(token, "other", 100_001) is .None
+        assert issuer.verify(token, "creator", 190_000) is .None
+        let other = RelayTokenIssuer.new([("other-secret", "customer")])
+        assert other.verify(token, "creator", 100_001) is .None
+        let parts = std.text.split(token, ".")
+        let forged = "${parts[0]}.${parts[1]}.AAAA"
+        assert issuer.verify(forged, "creator", 100_001) is .None
+    }
+}

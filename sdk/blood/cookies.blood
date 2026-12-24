@@ -4,6 +4,7 @@ namespace ttl_blood
 /// `to_cookie_string` contains secrets; use `redacted` for logs.
 pub struct CookieJar {
     entries: Vec<(str, str)> = [],
+    pub ttwid_expires_at_ms: Option<u64> = .None,
 }
 
 pub fn CookieJar.new() -> CookieJar {
@@ -95,6 +96,19 @@ pub fn CookieJar.is_authenticated(jar: CookieJar) -> bool {
     }
     match jar.get("sessionid_ss") {
         .Some(value) => !value.trim().is_empty(),
+        .None => false,
+    }
+}
+
+pub fn CookieJar.set_ttwid_expiry(mut jar: CookieJar, expires_at_ms: Option<u64>) {
+    jar.ttwid_expires_at_ms = expires_at_ms
+}
+
+/// True only when the issuing server supplied a `ttwid` deadline that has passed.
+/// Session cookies and unparsable/missing expiry metadata do not trigger rotation.
+pub fn CookieJar.ttwid_expired(jar: CookieJar, now_ms: u64) -> bool {
+    match jar.ttwid_expires_at_ms {
+        .Some(deadline) => deadline <= now_ms,
         .None => false,
     }
 }

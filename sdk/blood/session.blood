@@ -1,0 +1,346 @@
+namespace ttl_blood
+
+@derive(Eq, Copy)
+pub enum SessionMode {
+    Guest,
+    Authenticated,
+}
+
+@derive(Eq, Copy)
+pub enum SessionError {
+    Transport,
+    Refused,
+    NoCookies,
+    InvalidRequest,
+    Signer,
+    Authenticated,
+}
+
+pub struct SessionSnapshot {
+    pub cookies: CookieJar,
+    pub device_id: Option<str> = .None,
+    pub generation: u64,
+}
+
+pub struct SignedConnection {
+    pub url: str,
+    pub cookies: str,
+    pub user_agent: str,
+}
+
+/// Defense-in-depth validation for the only signing capability the broker exposes.
+pub fn validate_signed_socket_url(url: str, room_id: str) -> bool {
+    if room_id.is_empty() { return false }
+    for byte in std.bytes.of_str(room_id) {
+        if byte < '0' || byte > '9' { return false }
+    }
+    let rest = url.strip_prefix("wss://") ?? return false
+    let slash = rest.find("/") ?? return false
+    let host = rest[0..slash]
+    if host != "webcast-ws.tiktok.com" && host != "webcast-ws.us.tiktok.com" && host != "webcast-ws.eu.tiktok.com" { return false }
+    let path_and_query = rest[slash + 1..]
+    let question = path_and_query.find("?") ?? return false
+    let path = path_and_query[0..question]
+    if path != "webcast/im/ws_proxy/ws_reuse_supplement/" { return false }
+    let query = path_and_query[question + 1..].clone()
+    if query.contains("#") { return false }
+    for byte in std.bytes.of_str(query) {
+        if byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' || byte == 11 || byte == 12 { return false }
+    }
+    let rooms: u64 = 0
+    let room_matches: u64 = 0
+    let signatures: u64 = 0
+    for pair in query.split("&") {
+        if pair.starts_with("room_id=") {
+            rooms += 1
+            if pair[8..] == room_id { room_matches += 1 }
+        }
+        let eq = pair.find("=") ?? continue
+        let key = pair[0..eq]
+        let value = pair[eq + 1..]
+        if (key == "X-Gnarly" || key == "X-Bogus") && !value.is_empty() { signatures += 1 }
+    }
+    rooms == 1 && room_matches == 1 && signatures > 0
+}
+
+/// Shared ownership of the linear native signer. Signing itself is serialized here even though
+/// the native engine accepts concurrent requests; correctness comes first, and the native worker
+/// queue remains the bottleneck either way.
+pub struct SharedSigner {
+    inner: std.sync.Shared<std.sync.Mutex<Signer>>,
+}
+
+pub fn SharedSigner.new(move signer: Signer) -> SharedSigner {
+    SharedSigner { inner: std.sync.Shared.new_mutex<Signer>(move signer) }
+}
+
+pub fn SharedSigner.share(signer: SharedSigner) -> SharedSigner {
+    SharedSigner { inner: signer.inner.share() }
+}
+
+pub fn SharedSigner.sign(signer: SharedSigner, url: str, product: Product) -> Option<str> needs { TtlMobile } {
+    std.sync.Shared.with_mutex<Signer, Option<str>>(signer.inner, |mut inner: Signer| -> Option<str> {
+        sign(inner, url, product)
+    })
+}
+
+pub fn SharedSigner.replace(signer: SharedSigner, move replacement: Signer) needs { TtlMobile } {
+    std.sync.Shared.with_mutex<Signer, ()>(signer.inner, |mut inner: Signer| {
+        let old = std.mem.replace(mut inner, move replacement)
+        close(move old)
+    })
+}
+
+pub fn SharedSigner.close(move signer: SharedSigner) needs { TtlMobile } {
+    std.sync.Shared.release_mutex_with<Signer>(move signer.inner, |move inner: Signer| {
+        close(move inner)
+    })
+}
+
+priv fn signer_options(cookies: CookieJar, user_agent: str) -> Options {
+    Options {
+        user_agent: if user_agent.is_empty() { .None } else { .Some(user_agent.clone()) },
+        cookie: .Some(cookies.to_cookie_string()),
+        stored_token: cookies.get("msToken"),
+    }
+}
+
+priv fn open_session_signer(bundle: str, cookies: CookieJar, user_agent: str) -> Option<Signer> needs { TtlMobile } {
+    open(bundle, signer_options(cookies, user_agent))
+}
+
+priv struct SessionState {
+    cookies: CookieJar,
+    device_id: Option<str> = .None,
+    generation: u64 = 0,
+}
+
+/// Mutable session identity with atomic signer replacement. Guest refresh builds the replacement
+/// signer before swapping it in; if bootstrap or signer construction fails, the previous signer
+/// remains installed. Refresh is serialized by a mutex, and the generation check makes concurrent
+/// callers reuse a completed rotation instead of bootstrapping once each.
+pub struct SessionManager {
+    pub mode: SessionMode,
+    state: std.sync.Shared<std.sync.Mutex<SessionState>>,
+    refresh_lock: std.sync.Shared<std.sync.Mutex<u64>>,
+    signer: SharedSigner,
+    bundle: str,
+    user_agent: str,
+}
+
+pub fn SessionManager.new(mode: SessionMode, cookies: CookieJar, device_id: Option<str>, bundle: str, user_agent: str) -> Option<SessionManager> needs { TtlMobile } {
+    let .Some(signer) = open_session_signer(bundle, cookies, user_agent) else { return .None }
+    .Some(SessionManager {
+        mode,
+        state: std.sync.Shared.new_mutex<SessionState>(SessionState { cookies: cookies.clone(), device_id: device_id.clone() }),
+        refresh_lock: std.sync.Shared.new_mutex<u64>(0),
+        signer: SharedSigner.new(move signer),
+        bundle: bundle.clone(),
+        user_agent: user_agent.clone(),
+    })
+}
+
+pub fn SessionManager.snapshot(manager: SessionManager) -> SessionSnapshot {
+    std.sync.Shared.with_mutex<SessionState, SessionSnapshot>(manager.state, |mut state: SessionState| -> SessionSnapshot {
+        SessionSnapshot { cookies: state.cookies.clone(), device_id: state.device_id.clone(), generation: state.generation }
+    })
+}
+
+pub fn SessionManager.generation(manager: SessionManager) -> u64 {
+    manager.snapshot().generation
+}
+
+pub fn SessionManager.cookie_header(manager: SessionManager) -> str {
+    manager.snapshot().cookies.to_cookie_string()
+}
+
+priv fn map_identity_error(kind: IdentityError) -> SessionError {
+    match kind {
+        .Transport => .Transport,
+        .Refused => .Refused,
+        .NoCookies => .NoCookies,
+        .InvalidRequest => .InvalidRequest,
+    }
+}
+
+/// Refresh a guest identity unless another request already replaced `generation`.
+pub fn SessionManager.refresh_guest(manager: SessionManager, generation: u64) -> SessionSnapshot
+    needs { TtlMobile, http.Client, std.sys.Clock }
+    fails { SessionError } {
+    if manager.mode == .Authenticated { fail SessionError.Authenticated }
+    let result = std.sync.Shared.with_mutex<u64, std.Result<SessionSnapshot, SessionError>>(manager.refresh_lock, |mut _refresh_guard: u64| {
+        let current = manager.snapshot()
+        if current.generation != generation { return .Ok(current) }
+        let identity = match (try bootstrap_guest_identity(manager.user_agent)) {
+            .Ok(value) => value,
+            .Err(err) => return .Err(map_identity_error(err)),
+        }
+        if !identity.cookies.has_required_for_ws() || identity.cookies.is_authenticated() { return .Err(SessionError.NoCookies) }
+        let .Some(replacement) = open_session_signer(manager.bundle, identity.cookies, manager.user_agent) else { return .Err(SessionError.Signer) }
+        manager.signer.replace(move replacement)
+        let snapshot = std.sync.Shared.with_mutex<SessionState, SessionSnapshot>(manager.state, |mut state: SessionState| -> SessionSnapshot {
+            state.cookies = identity.cookies.clone()
+            state.device_id = identity.device_id.clone()
+            state.generation = state.generation.saturating_add(1)
+            SessionSnapshot { cookies: state.cookies.clone(), device_id: state.device_id.clone(), generation: state.generation }
+        })
+        .Ok(snapshot)
+    })
+    result?
+}
+
+/// Refresh before I/O only when the issuing server supplied a deadline. Permission errors,
+/// challenges and disconnected sockets never rotate credentials by themselves.
+pub fn SessionManager.current(manager: SessionManager, now_ms: u64) -> SessionSnapshot
+    needs { TtlMobile, http.Client, std.sys.Clock }
+    fails { SessionError } {
+    let snapshot = manager.snapshot()
+    if snapshot.cookies.ttwid_expired(now_ms) {
+        return manager.refresh_guest(snapshot.generation)?
+    }
+    snapshot
+}
+
+/// Resolve the current identity, build the room-only unsigned socket URL, sign it as a direct
+/// socket product, and validate the descriptor before exposing it.
+pub fn SessionManager.sign_room(manager: SessionManager, room_id: str, now_ms: u64) -> Option<SignedConnection>
+    needs { TtlMobile, http.Client, std.sys.Clock } {
+    let snapshot = try { manager.current(now_ms)? } catch { _ => return .None }
+    let device_id = snapshot.device_id ?? ""
+    let unsigned = socket_url(room_id, device_id) ?? return .None
+    let raw_signed = manager.signer.sign(unsigned, .Ws) ?? return .None
+    let signed = sanitize_uri(raw_signed)
+    if !validate_signed_socket_url(signed, room_id) { return .None }
+    .Some(SignedConnection {
+        url: move signed,
+        cookies: snapshot.cookies.to_cookie_string(),
+        user_agent: manager.user_agent.clone(),
+    })
+}
+
+pub fn SessionManager.close(move manager: SessionManager) needs { TtlMobile } {
+    manager.signer.close()
+    std.sync.Shared.release_mutex<SessionState>(move manager.state)
+    std.sync.Shared.release_mutex<u64>(move manager.refresh_lock)
+}
+
+/// Shareable session operations used by concurrent HTTP workers.
+pub shareable service SessionService {
+    fn snapshot() -> SessionSnapshot
+    fn generation() -> u64
+    fn cookie_header() -> str
+    fn refresh_guest(generation: u64) -> SessionSnapshot fails { SessionError }
+    fn current(now_ms: u64) -> SessionSnapshot fails { SessionError }
+    fn sign_room(room_id: str, now_ms: u64) -> Option<SignedConnection>
+}
+
+priv fn session_raw_signer(cookies: CookieJar, user_agent: str, bundle: str) -> std.sync.Shared<std.sync.Mutex<u64>>
+    needs { TtlMobile }
+    fails { SessionError } {
+    let handle = open_handle(bundle, signer_options(cookies, user_agent)) ?? fail SessionError.Signer
+    std.sync.Shared.new_mutex<u64>(handle)
+}
+
+priv fn session_state_shared(cookies: CookieJar, device_id: Option<str>) -> std.sync.Shared<std.sync.Mutex<SessionState>> {
+    std.sync.Shared.new_mutex<SessionState>(SessionState { cookies: cookies.clone(), device_id: device_id.clone() })
+}
+
+priv fn session_refresh_lock() -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(0)
+}
+
+priv fn replace_raw_signer(signer: std.sync.Shared<std.sync.Mutex<u64>>, replacement: u64) needs { TtlMobile } {
+    std.sync.Shared.with_mutex<u64, ()>(signer, |mut current: u64| {
+        let old = std.mem.replace(mut current, replacement)
+        close_handle(old)
+    })
+}
+
+priv fn snapshot_from_state(state: std.sync.Shared<std.sync.Mutex<SessionState>>) -> SessionSnapshot {
+    std.sync.Shared.with_mutex<SessionState, SessionSnapshot>(state, |mut inner: SessionState| -> SessionSnapshot {
+        SessionSnapshot { cookies: inner.cookies.clone(), device_id: inner.device_id.clone(), generation: inner.generation }
+    })
+}
+
+priv fn refresh_guest_impl(mode: SessionMode, user_agent: str, bundle: str, state: std.sync.Shared<std.sync.Mutex<SessionState>>, refresh_lock: std.sync.Shared<std.sync.Mutex<u64>>, signer: std.sync.Shared<std.sync.Mutex<u64>>, generation: u64) -> SessionSnapshot
+    needs { TtlMobile, http.Client, std.sys.Clock }
+    fails { SessionError } {
+    if mode == .Authenticated { fail SessionError.Authenticated }
+    let result = std.sync.Shared.with_mutex<u64, std.Result<SessionSnapshot, SessionError>>(refresh_lock, |mut _guard: u64| {
+        let current = snapshot_from_state(state)
+        if current.generation != generation { return .Ok(current) }
+        let identity = match (try bootstrap_guest_identity(user_agent)) {
+            .Ok(value) => value,
+            .Err(err) => return .Err(map_identity_error(err)),
+        }
+        if !identity.cookies.has_required_for_ws() || identity.cookies.is_authenticated() { return .Err(SessionError.NoCookies) }
+        let replacement = open_handle(bundle, signer_options(identity.cookies, user_agent)) ?? return .Err(SessionError.Signer)
+        replace_raw_signer(signer, replacement)
+        let next = std.sync.Shared.with_mutex<SessionState, SessionSnapshot>(state, |mut inner: SessionState| -> SessionSnapshot {
+            inner.cookies = identity.cookies.clone()
+            inner.device_id = identity.device_id.clone()
+            inner.generation = inner.generation.saturating_add(1)
+            SessionSnapshot { cookies: inner.cookies.clone(), device_id: inner.device_id.clone(), generation: inner.generation }
+        })
+        .Ok(next)
+    })
+    result?
+}
+
+/// Process-lifetime session service. Refreshes close replaced native signers atomically. The one
+/// warm signer active at process exit is intentionally owned by the process rather than by a
+/// borrow-crossing HTTP worker; this mirrors a daemon lifecycle and avoids shutdown use-after-close.
+pub layer SessionLayer(mode: SessionMode, move cookies: CookieJar, move device_id: Option<str>, move bundle: str, move user_agent: str): SessionService
+    needs { TtlMobile, http.Client, std.sys.Clock }
+    fails { SessionError } {
+    let signer: std.sync.Shared<std.sync.Mutex<u64>> = session_raw_signer(cookies, user_agent, bundle)?
+    let state: std.sync.Shared<std.sync.Mutex<SessionState>> = session_state_shared(cookies, device_id)
+    let refresh_lock: std.sync.Shared<std.sync.Mutex<u64>> = session_refresh_lock()
+
+    fn snapshot() -> SessionSnapshot {
+        snapshot_from_state(state)
+    }
+
+    fn generation() -> u64 {
+        snapshot_from_state(state).generation
+    }
+
+    fn cookie_header() -> str {
+        snapshot_from_state(state).cookies.to_cookie_string()
+    }
+
+    fn refresh_guest(generation: u64) -> SessionSnapshot fails { SessionError } {
+        refresh_guest_impl(mode, user_agent, bundle, state, refresh_lock, signer, generation)?
+    }
+
+    fn current(now_ms: u64) -> SessionSnapshot fails { SessionError } {
+        let snapshot = snapshot_from_state(state)
+        if snapshot.cookies.ttwid_expired(now_ms) {
+            return refresh_guest_impl(mode, user_agent, bundle, state, refresh_lock, signer, snapshot.generation)?
+        }
+        snapshot
+    }
+
+    fn sign_room(room_id: str, now_ms: u64) -> Option<SignedConnection> {
+        let snapshot = try {
+            let current_snapshot = snapshot_from_state(state)
+            if current_snapshot.cookies.ttwid_expired(now_ms) {
+                refresh_guest_impl(mode, user_agent, bundle, state, refresh_lock, signer, current_snapshot.generation)?
+            } else {
+                current_snapshot
+            }
+        } catch { _ => return .None }
+        let device = snapshot.device_id ?? ""
+        let unsigned = socket_url(room_id, device) ?? return .None
+        let raw_signed = std.sync.Shared.with_mutex<u64, Option<str>>(signer, |mut handle: u64| -> Option<str> {
+            sign_handle(handle, unsigned, .Ws)
+        }) ?? return .None
+        let signed = sanitize_uri(raw_signed)
+        if !validate_signed_socket_url(signed, room_id) { return .None }
+        .Some(SignedConnection {
+            url: move signed,
+            cookies: snapshot.cookies.to_cookie_string(),
+            user_agent: user_agent.clone(),
+        })
+    }
+}

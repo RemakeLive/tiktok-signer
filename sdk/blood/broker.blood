@@ -1,0 +1,245 @@
+namespace ttl_blood
+
+pub const CONNECT_WINDOW_MS: u64 = 60_000
+pub const RELAY_TOKEN_TTL_MS: u64 = 90_000
+pub const ANONYMOUS_KEY_FINGERPRINT: str = "anonymous"
+
+@derive(Eq, Show)
+pub enum RoomResolution {
+    Live { room_id: str, status: i64, nickname: str },
+    Offline { room_id: Option<str>, status: i64, nickname: str },
+    NotFound,
+}
+
+pub struct RoomCacheEntry {
+    value: RoomResolution,
+    expires_at_ms: u64,
+}
+
+pub struct RoomCache {
+    entries: std.Map<str, RoomCacheEntry> = std.Map.new(),
+    live_ttl_ms: u64,
+    offline_ttl_ms: u64,
+    not_found_ttl_ms: u64,
+    capacity: u64,
+}
+
+pub fn RoomCache.new(live_ttl_ms: u64, offline_ttl_ms: u64, not_found_ttl_ms: u64, capacity: u64) -> RoomCache {
+    RoomCache {
+        live_ttl_ms,
+        offline_ttl_ms,
+        not_found_ttl_ms,
+        capacity: if capacity == 0 { 1 } else { capacity },
+    }
+}
+
+priv fn add_ttl(now_ms: u64, ttl_ms: u64) -> u64 {
+    now_ms.saturating_add(ttl_ms)
+}
+
+pub fn RoomCache.get(cache: RoomCache, key: str, now_ms: u64) -> Option<RoomResolution> {
+    match cache.entries.lookup_str(key) {
+        .Some(entry) if entry.expires_at_ms > now_ms => .Some(entry.value),
+        _ => .None,
+    }
+}
+
+pub fn RoomCache.put(mut cache: RoomCache, key: str, move value: RoomResolution, now_ms: u64) {
+    let ttl = match value {
+        .Live { .. } => cache.live_ttl_ms,
+        .Offline { .. } => cache.offline_ttl_ms,
+        .NotFound => cache.not_found_ttl_ms,
+    }
+    cache.prune_expired(now_ms)
+    if cache.entries.len() >= cache.capacity && !cache.entries.contains_str(key) {
+        let keys = cache.entries.keys()
+        if !keys.is_empty() { let _ = cache.entries.remove(keys[0]) }
+    }
+    cache.entries.insert(key.clone(), RoomCacheEntry { value: move value, expires_at_ms: add_ttl(now_ms, ttl) })
+}
+
+pub fn RoomCache.invalidate(mut cache: RoomCache, key: str) {
+    let _ = cache.entries.remove(key)
+}
+
+pub fn RoomCache.prune_expired(mut cache: RoomCache, now_ms: u64) {
+    for key in cache.entries.keys() {
+        let expired = match cache.entries.lookup_str(key) {
+            .Some(entry) => entry.expires_at_ms <= now_ms,
+            .None => false,
+        }
+        if expired { let _ = cache.entries.remove(key) }
+    }
+}
+
+pub fn RoomCache.len(mut cache: RoomCache, now_ms: u64) -> u64 {
+    cache.prune_expired(now_ms)
+    cache.entries.len()
+}
+
+pub struct RateBucket {
+    started_at_ms: u64,
+    requests: u64,
+    creators: std.Set<str> = std.Set.new(),
+}
+
+pub struct RateLimiter {
+    buckets: std.Map<str, RateBucket> = std.Map.new(),
+    request_limit: u64,
+    creator_limit: u64,
+    capacity: u64,
+    creator_tracking_capacity: u64,
+}
+
+pub struct RateDecision {
+    pub retry_after_ms: u64,
+}
+
+pub fn RateLimiter.new(request_limit: u64, creator_limit: u64, capacity: u64) -> RateLimiter {
+    RateLimiter {
+        request_limit,
+        creator_limit,
+        capacity: if capacity == 0 { 1 } else { capacity },
+        creator_tracking_capacity: std.num.max(std.num.max(creator_limit, request_limit), 10_000),
+    }
+}
+
+priv fn prune_rate_buckets(mut buckets: std.Map<str, RateBucket>, now_ms: u64) {
+    for key in buckets.keys() {
+        let expired = match buckets.lookup_str(key) {
+            .Some(bucket) => now_ms >= bucket.started_at_ms.saturating_add(CONNECT_WINDOW_MS),
+            .None => false,
+        }
+        if expired { let _ = buckets.remove(key) }
+    }
+}
+
+pub fn RateLimiter.check(mut limiter: RateLimiter, customer_id: str, unique_id: str, now_ms: u64) -> Option<RateDecision> {
+    if limiter.buckets.len() >= limiter.capacity && !limiter.buckets.contains_str(customer_id) {
+        prune_rate_buckets(mut limiter.buckets, now_ms)
+    }
+    if limiter.buckets.len() >= limiter.capacity && !limiter.buckets.contains_str(customer_id) {
+        return .Some(RateDecision { retry_after_ms: 1_000 })
+    }
+    let index = limiter.buckets.ensure_str(customer_id, RateBucket { started_at_ms: now_ms, requests: 0 })
+    let expired = now_ms >= limiter.buckets.values_view()[index].started_at_ms.saturating_add(CONNECT_WINDOW_MS)
+    if expired {
+        limiter.buckets.with_value_mut(index, |mut bucket: RateBucket| {
+            bucket.started_at_ms = now_ms
+            bucket.requests = 0
+            bucket.creators.clear()
+        })
+    }
+    let (limited, retry_after_ms) = {
+        let bucket = limiter.buckets.values_view()[index]
+        let new_creator = !bucket.creators.contains_str(unique_id)
+        let over_requests = limiter.request_limit > 0 && bucket.requests >= limiter.request_limit
+        let over_creators = limiter.creator_limit > 0 && new_creator && bucket.creators.len() >= limiter.creator_limit
+        if over_requests || over_creators {
+            let elapsed = std.num.min(now_ms.saturating_sub(bucket.started_at_ms), CONNECT_WINDOW_MS)
+            (true, std.num.max(CONNECT_WINDOW_MS - elapsed, 1))
+        } else {
+            (false, 0u64)
+        }
+    }
+    if limited {
+        return .Some(RateDecision { retry_after_ms })
+    }
+    let tracking_capacity = limiter.creator_tracking_capacity
+    let unique_copy = unique_id.clone()
+    limiter.buckets.with_value_mut(index, |mut bucket: RateBucket| {
+        bucket.requests = bucket.requests.saturating_add(1)
+        if bucket.creators.len() < tracking_capacity {
+            let _ = bucket.creators.insert(unique_copy.clone())
+        }
+    })
+    .None
+}
+
+pub fn normalize_unique_id(input: str) -> Option<str> {
+    let trimmed = std.text.trim(input)
+    if trimmed.starts_with("@@") { return .None }
+    let normalized = if trimmed.starts_with("@") { trimmed[1..].clone() } else { trimmed }
+    if normalized.is_empty() || normalized.len() > 32 { return .None }
+    for byte in std.bytes.of_str(normalized) {
+        let ok = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '.' || byte == '_'
+        if !ok { return .None }
+    }
+    .Some(normalized.clone())
+}
+
+pub fn is_usable_room_id(room_id: str) -> bool {
+    !room_id.is_empty() && room_id != "0"
+}
+
+pub fn is_live_status(status: i64) -> bool {
+    status == 2
+}
+
+pub fn json_string(value: str) -> str {
+    std.json.encode(value)
+}
+
+pub fn api_key_fingerprint(key: str) -> str {
+    std.enc.base64_str(std.crypto.sha256(key), .UrlNoPad)
+}
+
+pub struct RelayTokenIssuer {
+    key: [u8; 32],
+    customers_by_fingerprint: std.Map<str, str> = std.Map.new(),
+}
+
+pub fn RelayTokenIssuer.new(entries: [(str, str)]) -> RelayTokenIssuer {
+    let sorted = entries.to_vec()
+    sorted.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering { a.0.cmp(b.0) })
+    let material = "ttl-live-relay-v1"
+    let customers = std.Map.new()
+    for pair in sorted {
+        material.push("\n")
+        material.push("${pair.0.len()}")
+        material.push(":")
+        material.push(pair.0)
+        material.push("\n")
+        material.push("${pair.1.len()}")
+        material.push(":")
+        material.push(pair.1)
+        customers.insert(pair.0.clone(), pair.1.clone())
+    }
+    let by_fingerprint = std.Map.new()
+    for key in customers.keys() {
+        let customer = customers.get_str(key) ?? ""
+        by_fingerprint.insert(api_key_fingerprint(key), move customer)
+    }
+    if entries.len() == 0 {
+        by_fingerprint.insert(ANONYMOUS_KEY_FINGERPRINT.clone(), "anonymous")
+    }
+    RelayTokenIssuer { key: std.crypto.sha256(material), customers_by_fingerprint: move by_fingerprint }
+}
+
+pub fn RelayTokenIssuer.issue(issuer: RelayTokenIssuer, customer_id: str, unique_id: str, key_fingerprint: str, now_ms: u64) -> str {
+    let expires = now_ms.saturating_add(RELAY_TOKEN_TTL_MS)
+    let payload = "{\"v\":1,\"e\":${expires},\"c\":${json_string(customer_id)},\"u\":${json_string(unique_id)},\"k\":${json_string(key_fingerprint)}}"
+    let signature = std.crypto.hmac_sha256(issuer.key, payload)
+    "rt1.${std.enc.base64_str(payload, .UrlNoPad)}.${std.enc.base64_str(signature, .UrlNoPad)}"
+}
+
+pub fn RelayTokenIssuer.verify(issuer: RelayTokenIssuer, token: str, unique_id: str, now_ms: u64) -> Option<(str, str)> {
+    let parts = std.text.split(token, ".")
+    if parts.len() != 3 || parts[0] != "rt1" { return .None }
+    let payload_vec = std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? return .None
+    let signature_vec = std.enc.base64_decode_vec(parts[2], .UrlNoPad) ?? return .None
+    if !std.crypto.hmac_sha256_verify(issuer.key, payload_vec.view_of(), signature_vec.view_of()) { return .None }
+    let payload_text = std.text.from_utf8_slice(payload_vec.view_of()) ?? return .None
+    let cursor = std.json.Cursor.new(payload_text)
+    let version = cursor.opt_u64("v") catch { std.json.Bad { .. } => return .None }
+    if version != .Some(1) { return .None }
+    let token_unique = cursor.opt_str("u") catch { std.json.Bad { .. } => return .None }
+    if token_unique != .Some(unique_id.clone()) { return .None }
+    let expires = (cursor.opt_u64("e") catch { std.json.Bad { .. } => return .None }) ?? return .None
+    if expires <= now_ms { return .None }
+    let customer_id = (cursor.opt_str("c") catch { std.json.Bad { .. } => return .None }) ?? return .None
+    let key_fingerprint = (cursor.opt_str("k") catch { std.json.Bad { .. } => return .None }) ?? return .None
+    if customer_id.is_empty() { return .None }
+    if issuer.customers_by_fingerprint.lookup_str(key_fingerprint) != .Some(customer_id.clone()) { return .None }
+    .Some((customer_id, key_fingerprint))
+}

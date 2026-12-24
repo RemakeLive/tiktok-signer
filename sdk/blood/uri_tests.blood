@@ -1,0 +1,12 @@
+namespace ttl_blood
+
+test "sanitize uri escapes only client-invalid characters" {
+    let raw = "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?browser_version=5.0 (X11; Linux x86_64)&room_id=1&X-Gnarly=abc%2Fdef%2Bghi%3D"
+    let clean = sanitize_uri(raw)
+    assert !clean.contains(" ")
+    assert clean.contains("5.0%20(X11;%20Linux%20x86_64)")
+    assert clean.contains("X-Gnarly=abc%2Fdef%2Bghi%3D")
+    assert sanitize_uri(clean) == clean
+    assert sanitize_uri("wss://x.test/ws/?a=1&b=2") == "wss://x.test/ws/?a=1&b=2"
+    assert sanitize_uri("wss://x.test/ws/?t=é") == "wss://x.test/ws/?t=%C3%A9"
+}

@@ -1,5 +1,20 @@
 namespace ttl_blood
 
+pub const BOOTSTRAP_MAX_RETRIES: u64 = 2
+pub const BOOTSTRAP_RETRY_BASE_MS: u64 = 250
+pub const BOOTSTRAP_RETRY_CAP_MS: u64 = 2_000
+
+/// Delay before retry number `retry` (1-based): 250ms, 500ms, ... capped at 2s.
+pub fn bootstrap_retry_backoff_ms(retry: u64) -> u64 {
+    let shift = std.num.min(retry.saturating_sub(1), 16)
+    std.num.min(BOOTSTRAP_RETRY_BASE_MS << shift, BOOTSTRAP_RETRY_CAP_MS)
+}
+
+/// Only HTTP 200 that minted no usable `ttwid` may be retried. Refusals are terminal.
+pub fn is_retryable_bootstrap(status: u16, has_ttwid: bool) -> bool {
+    status == 200 && !has_ttwid
+}
+
 pub struct GuestIdentity {
     pub cookies: CookieJar,
     pub device_id: Option<str> = .None,
@@ -14,27 +29,71 @@ pub enum IdentityError {
 }
 
 /// Parses one `Set-Cookie` header into the jar, dropping every attribute after `;`.
-pub fn CookieJar.accept_set_cookie(mut jar: CookieJar, line: str) {
+priv fn parse_nonnegative_i64(text: str) -> Option<i64> {
+    if text.is_empty() { return .None }
+    let value: i64 = 0
+    let start = if text.starts_with("-") { 1 } else { 0 }
+    if start == text.len() { return .None }
+    for byte in std.bytes.of_str(text[start..]) {
+        if byte < '0' || byte > '9' { return .None }
+        let digit = (byte - '0').to_i64()
+        value = value.saturating_mul(10).saturating_add(digit)
+    }
+    if text.starts_with("-") { .Some(-value) } else { .Some(value) }
+}
+
+priv fn timestamp_ms(ts: std.time.Timestamp) -> u64 {
+    std.num.max(ts.ns / 1_000_000, 0).to_u64()
+}
+
+/// Parses one `Set-Cookie` header into the jar. Cookie values remain secret; only `ttwid`'s
+/// `Max-Age`/`Expires` deadline metadata is retained for pre-I/O session rotation.
+pub fn CookieJar.accept_set_cookie(mut jar: CookieJar, line: str, now_ms: u64) {
     let first_end = line.find(";") ?? line.len()
     let first = line[0..first_end].trim()
     let eq = first.find("=") ?? first.len()
     if eq == 0 || eq >= first.len() { return }
-    jar.set(first[0..eq].trim(), first[eq + 1..].trim())
+    let name = first[0..eq].trim()
+    jar.set(name, first[eq + 1..].trim())
+    if name != "ttwid" { return }
+    let max_age: Option<i64> = .None
+    let expires: Option<u64> = .None
+    for attribute in line.split(";") {
+        let trimmed = attribute.trim()
+        let attr_eq = trimmed.find("=") ?? continue
+        let attr_name = trimmed[0..attr_eq].trim()
+        let attr_value = trimmed[attr_eq + 1..].trim()
+        if std.text.ascii_lower_str(attr_name) == "max-age" {
+            max_age = parse_nonnegative_i64(attr_value)
+        } else if std.text.ascii_lower_str(attr_name) == "expires" {
+            if http.parse_date(attr_value) is .Some(ts) { expires = .Some(timestamp_ms(ts)) }
+        }
+    }
+    match max_age {
+        .Some(seconds) => {
+            if seconds <= 0 {
+                jar.set_ttwid_expiry(.Some(now_ms))
+            } else {
+                jar.set_ttwid_expiry(.Some(now_ms.saturating_add(seconds.to_u64().saturating_mul(1_000))))
+            }
+        },
+        .None => jar.set_ttwid_expiry(expires),
+    }
 }
 
-pub fn CookieJar.from_response_headers(headers: http.ClientHeaders) -> CookieJar {
+pub fn CookieJar.from_response_headers(headers: http.ClientHeaders, now_ms: u64) -> CookieJar {
     let jar = CookieJar.new()
     for line in headers.get_all("Set-Cookie") {
-        jar.accept_set_cookie(line)
+        jar.accept_set_cookie(line, now_ms)
     }
     jar
 }
 
 /// Applies the transport gate to one successful bootstrap response.
 /// This intentionally keeps retry/backoff outside the pure extraction step.
-pub fn guest_identity_from_response(status: u16, headers: http.ClientHeaders) -> GuestIdentity fails { IdentityError } {
+pub fn guest_identity_from_response(status: u16, headers: http.ClientHeaders, now_ms: u64) -> GuestIdentity fails { IdentityError } {
     if status != 200 { fail IdentityError.Refused }
-    let cookies = CookieJar.from_response_headers(headers)
+    let cookies = CookieJar.from_response_headers(headers, now_ms)
     if !cookies.has_required_for_ws() || cookies.is_authenticated() { fail IdentityError.NoCookies }
     GuestIdentity { cookies, device_id: cookies.device_id() }
 }
@@ -42,7 +101,7 @@ pub fn guest_identity_from_response(status: u16, headers: http.ClientHeaders) ->
 /// Guest bootstrap equivalent to `ttl-live-discovery`: GET `/live`, follow redirects,
 /// drain the body, retain only cookies, and require guest `ttwid` state.
 pub fn bootstrap_guest_identity(user_agent: str) -> GuestIdentity
-    needs { http.Client }
+    needs { http.Client, std.sys.Clock }
     fails { IdentityError } {
     let request = try {
         http.ClientRequest.get("https://www.tiktok.com/live")
@@ -52,10 +111,24 @@ pub fn bootstrap_guest_identity(user_agent: str) -> GuestIdentity
     } catch {
         _ => fail IdentityError.InvalidRequest,
     }
-    let response = try { http.Client.execute(request)? } catch {
-        _ => fail IdentityError.Transport,
+    let retries_done: u64 = 0
+    loop {
+        let response = try { http.Client.execute(request.clone())? } catch {
+            _ => fail IdentityError.Transport,
+        }
+        let now_ms = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
+        let cookies = CookieJar.from_response_headers(response.headers, now_ms)
+        let has_ttwid = cookies.has_required_for_ws()
+        if response.status != 200 { fail IdentityError.Refused }
+        if cookies.is_authenticated() { fail IdentityError.NoCookies }
+        if is_retryable_bootstrap(response.status, has_ttwid) {
+            if retries_done >= BOOTSTRAP_MAX_RETRIES { fail IdentityError.NoCookies }
+            retries_done += 1
+            std.sys.Clock.sleep(std.time.millis(bootstrap_retry_backoff_ms(retries_done).to_i64()))
+            continue
+        }
+        return GuestIdentity { cookies, device_id: cookies.device_id() }
     }
-    guest_identity_from_response(response.status, response.headers)?
 }
 
 pub fn cookie_header_for_signer(cookies: CookieJar) -> str {

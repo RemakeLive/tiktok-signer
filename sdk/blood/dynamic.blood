@@ -1,0 +1,407 @@
+namespace ttl_blood
+
+/// Descriptor-driven dynamic event decoder. This mirrors `ttl-live-events::dynamic`:
+/// unknown methods and unknown fields are retained, schema mismatches are warnings,
+/// and decoding is bounded instead of trusting attacker-controlled recursion.
+pub const MAX_SCHEMA_DEPTH: u64 = 8
+pub const MAX_SCHEMA_FIELDS: u64 = 4_096
+pub const MAX_EVENT_BYTES: u64 = 4_194_304
+
+pub struct SchemaObject {
+    pub schema_index: Option<u64> = .None,
+    pub fields: Vec<SchemaField> = [],
+    pub truncated: bool = false,
+    pub warning: bool = false,
+}
+
+pub struct SchemaMessage {
+    pub method: str,
+    pub schema_index: Option<u64> = .None,
+    pub fields: Vec<SchemaField> = [],
+    pub truncated: bool = false,
+    pub warning: bool = false,
+}
+
+pub struct SchemaField {
+    pub number: u32,
+    pub name: str = "",
+    pub value: SchemaValue,
+    pub wire_type: u8,
+    pub warning: bool = false,
+}
+
+pub enum SchemaValue {
+    Varint(u64),
+    Int64(i64),
+    Uint64(u64),
+    Sint64(i64),
+    Int32(i32),
+    Uint32(u32),
+    Sint32(i32),
+    Sfixed64(i64),
+    Sfixed32(i32),
+    Double(f64),
+    Float(f32),
+    Bool(bool),
+    Enum { number: i32, name: Option<str>, enum_type: str },
+    Fixed64(u64),
+    Fixed32(u32),
+    Text(str),
+    Bytes(Vec<u8>),
+    Message(std.Box<SchemaObject>),
+    Truncated(Vec<u8>),
+}
+
+priv enum RawValue {
+    Varint(u64),
+    Fixed64(u64),
+    Fixed32(u32),
+    Bytes(Vec<u8>),
+}
+
+priv struct DecodeBudget {
+    remaining: u64,
+}
+
+priv fn make_field(number: u32, name: str, value: SchemaValue, wire_type: u8, warning: bool) -> SchemaField {
+    SchemaField { number, name: name.clone(), value: value.clone(), wire_type, warning }
+}
+
+priv fn field_meta(registry: SchemaRegistry, schema_index: Option<u64>, number: u32) -> Option<(u64, u64)> {
+    let si = schema_index ?? return .None
+    let fi = registry.messages[si].field(number) ?? return .None
+    .Some((si, fi))
+}
+
+priv fn descriptor_parts(registry: SchemaRegistry, meta: Option<(u64, u64)>) -> (str, SchemaWireKind, SchemaValueKind, str, SchemaCardinality, bool) {
+    match meta {
+        .Some((si, fi)) => {
+            let d = registry.messages[si].fields[fi]
+            (d.name.clone(), d.wire_kind, d.value_kind, d.type_name.clone(), d.cardinality, d.is_map)
+        },
+        .None => ("", .Varint, .Int64, "", .Optional, false),
+    }
+}
+
+priv fn read_raw(r: proto.Reader, data: [u8], field: proto.Field) -> Option<RawValue> {
+    match field.wire() {
+        .Varint => match try r.uint64(data, field) { .Ok(v) => .Some(RawValue.Varint(v)), .Err(_) => .None },
+        .Fixed64 => match try r.fixed64(data, field) { .Ok(v) => .Some(RawValue.Fixed64(v)), .Err(_) => .None },
+        .Fixed32 => match try r.fixed32(data, field) { .Ok(v) => .Some(RawValue.Fixed32(v)), .Err(_) => .None },
+        .LengthDelimited => match try r.bytes(data, field) { .Ok(v) => .Some(RawValue.Bytes(v)), .Err(_) => .None },
+        _ => .None,
+    }
+}
+
+priv fn zigzag64(v: u64) -> i64 {
+    (v >> 1).to_i64() ^ -(v & 1).to_i64()
+}
+
+priv fn zigzag32(v: u64) -> i32 {
+    let x = v.to_u32()
+    ((x >> 1).to_i32()) ^ -((x & 1).to_i32())
+}
+
+priv fn scalar_value(registry: SchemaRegistry, move raw: RawValue, meta: Option<(u64, u64)>) -> (SchemaValue, bool) {
+    let (_name, _wire, kind, type_name, _cardinality, _is_map) = descriptor_parts(registry, meta)
+    let known = meta is .Some(_)
+    match move raw {
+        RawValue.Varint(v) => {
+            if !known {
+                return (SchemaValue.Varint(v), false)
+            }
+            match kind {
+                .Int64 => (SchemaValue.Int64(v.to_i64()), false),
+                .Uint64 => (SchemaValue.Uint64(v), false),
+                .Sint64 => (SchemaValue.Sint64(zigzag64(v)), false),
+                .Int32 => (SchemaValue.Int32(v.to_i32()), false),
+                .Uint32 => (SchemaValue.Uint32(v.to_u32()), false),
+                .Sint32 => (SchemaValue.Sint32(zigzag32(v)), false),
+                .Bool => (SchemaValue.Bool(v != 0), false),
+                .Enum => {
+                    let number = v.to_i32()
+                    let enum_name = registry.enum_value_name(type_name, number)
+                    (SchemaValue.Enum { number, name: enum_name, enum_type: type_name }, false)
+                },
+                _ => (SchemaValue.Varint(v), true),
+            }
+        },
+        RawValue.Fixed32(v) => {
+            if !known { return (SchemaValue.Fixed32(v), false) }
+            match kind {
+                .Float => (SchemaValue.Float(std.f32.from_bits(v)), false),
+                .Sfixed32 => (SchemaValue.Sfixed32(v.to_i32()), false),
+                .Fixed32 => (SchemaValue.Fixed32(v), false),
+                _ => (SchemaValue.Fixed32(v), true),
+            }
+        },
+        RawValue.Fixed64(v) => {
+            if !known { return (SchemaValue.Fixed64(v), false) }
+            match kind {
+                .Double => (SchemaValue.Double(std.f64.from_bits(v)), false),
+                .Sfixed64 => (SchemaValue.Sfixed64(v.to_i64()), false),
+                .Fixed64 => (SchemaValue.Fixed64(v), false),
+                _ => (SchemaValue.Fixed64(v), true),
+            }
+        },
+        RawValue.Bytes(v) => (SchemaValue.Bytes(v), known),
+    }
+}
+
+priv fn packed_varint(data: [u8], mut at: u64) -> Option<(u64, u64)> {
+    let value = 0u64
+    let shift = 0u64
+    for i in 0u64..10u64 {
+        if at >= data.len() { return .None }
+        let b = data[at]
+        at += 1
+        if i == 9 && b > 1 { return .None }
+        value |= (b & 0x7f).to_u64() << shift
+        if b < 0x80 { return .Some((value, at)) }
+        shift += 7
+    }
+    .None
+}
+
+priv fn fixed_le(data: [u8], at: u64, width: u64) -> Option<u64> {
+    if at + width > data.len() { return .None }
+    let value = 0u64
+    for i in 0u64..width {
+        value |= data[at + i].to_u64() << (i * 8)
+    }
+    .Some(value)
+}
+
+priv fn decode_packed(
+    registry: SchemaRegistry,
+    bytes: Vec<u8>,
+    meta: (u64, u64),
+    number: u32,
+    wire_type: u8,
+    mut budget: DecodeBudget,
+    mut out: SchemaObject,
+) {
+    let (name, wire_kind, _kind, _type_name, _cardinality, _is_map) = descriptor_parts(registry, .Some(meta))
+    let at = 0u64
+    while at < bytes.len() && budget.remaining > 0 {
+        let before = at
+        budget.remaining -= 1
+        let raw: Option<RawValue> = match wire_kind {
+            .Varint => match packed_varint(bytes.view_of(), mut at) {
+                .Some((value, next)) => {
+                    at = next
+                    .Some(RawValue.Varint(value))
+                },
+                .None => .None,
+            },
+            .Fixed32 => match fixed_le(bytes.view_of(), at, 4) {
+                .Some(value) => {
+                    at += 4
+                    .Some(RawValue.Fixed32(value.to_u32()))
+                },
+                .None => .None,
+            },
+            .Fixed64 => match fixed_le(bytes.view_of(), at, 8) {
+                .Some(value) => {
+                    at += 8
+                    .Some(RawValue.Fixed64(value))
+                },
+                .None => .None,
+            },
+            _ => .None,
+        }
+        match raw {
+            .Some(value) => {
+                let (decoded, warning) = scalar_value(registry, move value, .Some(meta))
+                out.warning = out.warning || warning
+                out.fields.push(make_field(number, name.clone(), decoded, wire_type, warning))
+            },
+            .None => {
+                let rest = std.slice.to_vec(bytes[before..])
+                out.fields.push(make_field(number, name.clone(), SchemaValue.Truncated(rest), wire_type, true))
+                out.warning = true
+                break
+            },
+        }
+    }
+    if at < bytes.len() { out.truncated = true }
+}
+
+priv fn decode_object(
+    registry: SchemaRegistry,
+    payload: [u8],
+    schema_index: Option<u64>,
+    depth: u64,
+    mut budget: DecodeBudget,
+) -> SchemaObject {
+    let out = SchemaObject { schema_index }
+    let reader = match try proto.Reader.new(payload, proto.Options { max_message_bytes: MAX_EVENT_BYTES }) {
+        .Ok(value) => value,
+        .Err(_) => {
+            out.warning = true
+            out.truncated = true
+            return out
+        },
+    }
+    while !reader.is_empty() && budget.remaining > 0 {
+        let next = try reader.next(payload)
+        let field = match next {
+            .Ok(.Some(value)) => value,
+            .Ok(.None) => break,
+            .Err(_) => {
+                out.warning = true
+                out.truncated = true
+                break
+            },
+        }
+        let number = field.number()
+        let wire_type = field.wire().code().to_u8()
+        let meta = field_meta(registry, schema_index, number)
+        let (name, wire_kind, value_kind, type_name, cardinality, _is_map) = descriptor_parts(registry, meta)
+        let raw = read_raw(reader, payload, field)
+        if raw is .None {
+            out.fields.push(make_field(number, name.clone(), SchemaValue.Truncated([]), wire_type, true))
+            out.warning = true
+            out.truncated = true
+            break
+        }
+        if raw is .Some(RawValue.Bytes(_)) && meta is .Some(_) && cardinality == .Repeated && (wire_kind == .Varint || wire_kind == .Fixed32 || wire_kind == .Fixed64) {
+            let .Some(RawValue.Bytes(bytes)) = raw else { continue }
+            budget.remaining -= 0
+            decode_packed(registry, bytes, meta ?? (0, 0), number, wire_type, mut budget, mut out)
+            continue
+        }
+        budget.remaining -= 1
+        let .Some(raw_value) = raw else { continue }
+        match raw_value {
+            RawValue.Bytes(bytes) => {
+                if wire_kind == .String && meta is .Some(_) {
+                    match try std.text.from_utf8_slice(bytes.view_of()) {
+                        .Ok(text) => out.fields.push(make_field(number, name, SchemaValue.Text(text), wire_type, false)),
+                        .Err(_) => {
+                            out.fields.push(make_field(number, name, SchemaValue.Bytes(bytes), wire_type, true))
+                            out.warning = true
+                        },
+                    }
+                } else if wire_kind == .Message && meta is .Some(_) && depth < MAX_SCHEMA_DEPTH && budget.remaining > 0 {
+                    let nested_index = registry.message_index(type_name)
+                    let nested = decode_object(registry, bytes.view_of(), nested_index, depth + 1, mut budget)
+                    if nested.warning {
+                        out.fields.push(make_field(number, name, SchemaValue.Bytes(bytes), wire_type, true))
+                        out.warning = true
+                    } else {
+                        out.truncated = out.truncated || nested.truncated
+                        out.fields.push(make_field(number, name, SchemaValue.Message(std.Box.new(nested)), wire_type, false))
+                    }
+                } else if wire_kind == .Message && meta is .Some(_) {
+                    out.fields.push(make_field(number, name, SchemaValue.Truncated(bytes), wire_type, false))
+                    out.truncated = true
+                } else {
+                    let warning = meta is .Some(_) && wire_kind != .Bytes
+                    out.fields.push(make_field(number, name, SchemaValue.Bytes(bytes), wire_type, warning))
+                    out.warning = out.warning || warning
+                }
+            },
+            scalar => {
+                let (decoded, warning) = scalar_value(registry, move scalar, meta)
+                out.warning = out.warning || warning
+                out.fields.push(make_field(number, name, decoded, wire_type, warning))
+            },
+        }
+    }
+    if !reader.is_empty() { out.truncated = true }
+    out
+}
+
+/// Decode one event payload against the pinned schema registry.
+pub fn decode_webcast_message(registry: SchemaRegistry, method: str, payload: [u8]) -> SchemaMessage {
+    let oversized = payload.len() > MAX_EVENT_BYTES
+    let end = if oversized { MAX_EVENT_BYTES } else { payload.len() }
+    let schema_index = registry.method_index(method)
+    let budget = DecodeBudget { remaining: MAX_SCHEMA_FIELDS }
+    let object = decode_object(registry, payload[0..end], schema_index, 0, mut budget)
+    SchemaMessage {
+        method: method.clone(),
+        schema_index,
+        fields: object.fields,
+        truncated: object.truncated || oversized,
+        warning: object.warning,
+    }
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)
+}
+
+priv fn find_field(fields: [SchemaField], name: str) -> Option<u64> {
+    for i in 0u64..fields.len() {
+        if !fields[i].name.is_empty() && ascii_eq_ignore_case(fields[i].name, name) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn SchemaObject.text(object: SchemaObject, name: str) -> Option<str> {
+    let index = find_field(object.fields.view_of(), name) ?? return .None
+    match object.fields[index].value.clone() {
+        .Text(value) => .Some(value),
+        _ => .None,
+    }
+}
+
+pub fn SchemaObject.message(object: SchemaObject, name: str) -> Option<SchemaObject> {
+    let index = find_field(object.fields.view_of(), name) ?? return .None
+    match object.fields[index].value.clone() {
+        .Message(value) => .Some(value.get()),
+        _ => .None,
+    }
+}
+
+pub fn SchemaObject.number(object: SchemaObject, name: str) -> Option<u64> {
+    let index = find_field(object.fields.view_of(), name) ?? return .None
+    match object.fields[index].value.clone() {
+        .Varint(value) => .Some(value),
+        .Fixed64(value) => .Some(value),
+        .Fixed32(value) => .Some(value.to_u64()),
+        .Uint64(value) => .Some(value),
+        .Uint32(value) => .Some(value.to_u64()),
+        .Int64(value) => if value >= 0 { .Some(value.to_u64()) } else { .None },
+        .Sint64(value) => if value >= 0 { .Some(value.to_u64()) } else { .None },
+        .Sfixed64(value) => if value >= 0 { .Some(value.to_u64()) } else { .None },
+        .Int32(value) => if value >= 0 { .Some(value.to_u64()) } else { .None },
+        .Sint32(value) => if value >= 0 { .Some(value.to_u64()) } else { .None },
+        .Sfixed32(value) => if value >= 0 { .Some(value.to_u64()) } else { .None },
+        .Bool(value) => .Some(if value { 1 } else { 0 }),
+        .Enum { number, .. } => if number >= 0 { .Some(number.to_u64()) } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn SchemaObject.boolean(object: SchemaObject, name: str) -> Option<bool> {
+    match object.number(name) {
+        .Some(value) => .Some(value != 0),
+        .None => .None,
+    }
+}
+
+pub fn SchemaMessage.text(message: SchemaMessage, name: str) -> Option<str> {
+    SchemaObject.text(SchemaObject { schema_index: message.schema_index, fields: message.fields.clone(), truncated: message.truncated, warning: message.warning }, name)
+}
+
+pub fn SchemaMessage.message(message: SchemaMessage, name: str) -> Option<SchemaObject> {
+    SchemaObject.message(SchemaObject { schema_index: message.schema_index, fields: message.fields.clone(), truncated: message.truncated, warning: message.warning }, name)
+}
+
+pub fn SchemaMessage.number(message: SchemaMessage, name: str) -> Option<u64> {
+    SchemaObject.number(SchemaObject { schema_index: message.schema_index, fields: message.fields.clone(), truncated: message.truncated, warning: message.warning }, name)
+}
+
+pub fn SchemaMessage.is_known(message: SchemaMessage) -> bool {
+    message.schema_index is .Some(_)
+}
+
+pub fn SchemaMessage.schema_name(message: SchemaMessage, registry: SchemaRegistry) -> str {
+    match message.schema_index {
+        .Some(index) => registry.messages[index].name.clone(),
+        .None => "Unknown",
+    }
+}

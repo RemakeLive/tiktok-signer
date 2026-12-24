@@ -1,0 +1,17 @@
+namespace ttl_blood
+
+
+test "reconnect policy mirrors bounded exponential backend semantics" {
+    let policy = ReconnectPolicy {}
+    assert policy.backoff_ms(1) == 2_000
+    assert policy.backoff_ms(2) == 4_000
+    assert policy.backoff_ms(3) == 8_000
+    assert reconnect_decision(policy, 0) == .Retry { delay_ms: 2_000, attempt: 1 }
+    assert reconnect_decision(policy, 4) == .Retry { delay_ms: 32_000, attempt: 5 }
+    assert reconnect_decision(policy, 5) == .Exhausted { attempts: 5 }
+    assert reconnect_decision(ReconnectPolicy.none(), 0) == .Disabled
+    let ceiling = ReconnectPolicy { max_attempts: 8, initial_backoff_ms: 30_000, max_backoff_ms: 60_000 }
+    assert ceiling.backoff_ms(1) == 30_000
+    assert ceiling.backoff_ms(2) == 60_000
+    assert ceiling.backoff_ms(3) == 60_000
+}

@@ -1,0 +1,109 @@
+namespace ttl_blood
+
+priv fn engagement_registry() -> SchemaRegistry needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    SchemaRegistry.parse(std.sys.Fs.read_text("schema/schema_registry.tsv")?)?
+}
+
+priv fn common_proto(msg_id: u64, room_id: u64, create_time: u64) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.uint64(2, msg_id)
+    w.uint64(3, room_id)
+    w.uint64(4, create_time)
+    w.finish()
+}
+
+priv fn chat_proto(msg_id: u64, room_id: u64, content: str) -> Vec<u8> {
+    let common = common_proto(msg_id, room_id, 1_800_000_000)
+    let w = proto.Writer.new()
+    w.bytes(1, common.view_of())
+    w.string(3, content)
+    w.finish()
+}
+
+priv fn like_proto(msg_id: u64, room_id: u64, count: u64) -> Vec<u8> {
+    let common = common_proto(msg_id, room_id, 1_800_000_001)
+    let w = proto.Writer.new()
+    w.bytes(1, common.view_of())
+    w.uint64(2, count)
+    w.finish()
+}
+
+priv fn gift_proto(msg_id: u64, room_id: u64, repeat_count: u64, repeat_end: u64, group_id: u64) -> Vec<u8> {
+    let common = common_proto(msg_id, room_id, 1_800_000_002)
+    let w = proto.Writer.new()
+    w.bytes(1, common.view_of())
+    w.uint64(5, repeat_count)
+    w.uint64(9, repeat_end)
+    w.uint64(11, group_id)
+    w.finish()
+}
+
+priv fn social_proto(msg_id: u64, room_id: u64, action: u64) -> Vec<u8> {
+    let common = common_proto(msg_id, room_id, 1_800_000_003)
+    let w = proto.Writer.new()
+    w.bytes(1, common.view_of())
+    w.uint64(4, action)
+    w.finish()
+}
+
+priv fn transport_message(method: str, payload: [u8], msg_id: u64, history: bool) -> Vec<u8> {
+    let w = proto.Writer.new()
+    w.string(1, method)
+    w.bytes(2, payload)
+    w.uint64(3, msg_id)
+    w.uint64(6, if history { 1 } else { 0 })
+    w.finish()
+}
+
+priv fn batch_with(messages: [Vec<u8>]) -> Vec<u8> {
+    let w = proto.Writer.new()
+    for message in messages { w.bytes(1, message.view_of()) }
+    w.finish()
+}
+
+test "engagement counts derive bounded aggregate metrics without exposing raw events" {
+    provide { std.sys.SystemFs } {
+        let reg = engagement_registry()?
+        let rows_payload = batch_with([
+            transport_message("WebcastChatMessage", chat_proto(101, 42, "hello").view_of(), 101, false),
+            transport_message("WebcastLikeMessage", like_proto(102, 42, 7).view_of(), 102, false),
+            transport_message("WebcastGiftMessage", gift_proto(103, 42, 5, 1, 77).view_of(), 103, false),
+            transport_message("WebcastSocialMessage", social_proto(104, 42, 1).view_of(), 104, false),
+            transport_message("WebcastSocialMessage", social_proto(105, 42, 3).view_of(), 105, false),
+        ])
+        let result = engagement_counts(reg, rows_payload.view_of(), 42)
+        assert result is .Ok(_)
+        let rows = match result {
+            .Ok(value) => value,
+            .Err(_) => [],
+        }
+        assert rows.len() == 5
+        assert rows[0].metric == "comments" && rows[0].count == 1
+        assert rows[1].metric == "likes" && rows[1].count == 7
+        assert rows[2].metric == "gifts" && rows[2].count == 5 && rows[2].group_id == .Some("77")
+        assert rows[3].metric == "follows"
+        assert rows[4].metric == "shares"
+        let encoded = engagement_counts_json(rows.view_of())
+        assert encoded.contains("\"metric\":\"comments\"")
+        assert encoded.contains("\"groupId\":\"77\"")
+    }
+}
+
+test "engagement counts reject wrong room and omit history" {
+    provide { std.sys.SystemFs } {
+        let reg = engagement_registry()?
+        let wrong_payload = batch_with([
+            transport_message("WebcastChatMessage", chat_proto(101, 24, "wrong").view_of(), 101, false),
+        ])
+        assert engagement_counts(reg, wrong_payload.view_of(), 42) is .Err(.WrongRoom)
+
+        let history_payload = batch_with([
+            transport_message("WebcastChatMessage", chat_proto(101, 42, "history").view_of(), 101, true),
+        ])
+        let rows = match engagement_counts(reg, history_payload.view_of(), 42) {
+            .Ok(value) => value,
+            .Err(_) => [],
+        }
+        assert rows.len() == 0
+    }
+}

@@ -7,7 +7,7 @@ test "guest identity extracts only cookie pairs and enforces guest transport sta
         headers.append("Set-Cookie", "ttwid=guest-device; Path=/; Secure; HttpOnly")?
         headers.append("Set-Cookie", "tt_webid_v2=1234567890123456789; Path=/")?
         headers.append("Set-Cookie", "msToken=secret-token; Path=/")?
-        let identity = guest_identity_from_response(200, headers)?
+        let identity = guest_identity_from_response(200, headers, 1_000_000)?
         assert identity.cookies.has_required_for_ws()
         assert !identity.cookies.is_authenticated()
         assert identity.device_id == .Some("1234567890123456789")
@@ -16,13 +16,49 @@ test "guest identity extracts only cookie pairs and enforces guest transport sta
 
         let missing = http.ClientHeaders.new()
         missing.append("Set-Cookie", "tt_webid=123; Path=/")?
-        let refused = try guest_identity_from_response(200, missing)
+        let refused = try guest_identity_from_response(200, missing, 1_000_000)
         assert refused is .Err(_)
 
         let account = http.ClientHeaders.new()
         account.append("Set-Cookie", "ttwid=guest-device; Path=/")?
         account.append("Set-Cookie", "sessionid=account-secret; Path=/")?
-        let exported = try guest_identity_from_response(200, account)
+        let exported = try guest_identity_from_response(200, account, 1_000_000)
         assert exported is .Err(_)
+    }
+}
+
+test "ttwid expiry honors max-age precedence expires and missing metadata" {
+    provide { std.sys.SystemEnv } {
+        let headers = http.ClientHeaders.new()
+        headers.append("Set-Cookie", "ttwid=guest; Path=/; Max-Age=60; Expires=Wed, 01 Jan 2025 00:00:00 GMT")?
+        let jar = CookieJar.from_response_headers(headers, 1_000_000)
+        assert jar.ttwid_expires_at_ms == .Some(1_060_000)
+        assert !jar.ttwid_expired(1_059_999)
+        assert jar.ttwid_expired(1_060_000)
+
+        let expiring = http.ClientHeaders.new()
+        expiring.append("Set-Cookie", "ttwid=guest; Path=/; Expires=Wed, 01 Jan 2025 00:00:00 GMT")?
+        let dated = CookieJar.from_response_headers(expiring, 1_000_000)
+        assert dated.ttwid_expires_at_ms == .Some(1_735_689_600_000)
+
+        let session = http.ClientHeaders.new()
+        session.append("Set-Cookie", "ttwid=guest; Path=/")?
+        assert !CookieJar.from_response_headers(session, 1_000_000).ttwid_expired(std.u64.MAX)
+    }
+}
+
+test "guest bootstrap backoff doubles and only bare 200 is retryable" {
+    provide { std.sys.SystemEnv } {
+        assert bootstrap_retry_backoff_ms(1) == 250
+        assert bootstrap_retry_backoff_ms(2) == 500
+        assert bootstrap_retry_backoff_ms(3) == 1_000
+        assert bootstrap_retry_backoff_ms(4) == 2_000
+        assert bootstrap_retry_backoff_ms(30) == 2_000
+        assert is_retryable_bootstrap(200, false)
+        assert !is_retryable_bootstrap(204, false)
+        assert !is_retryable_bootstrap(200, true)
+        assert !is_retryable_bootstrap(403, false)
+        assert !is_retryable_bootstrap(429, false)
+        assert !is_retryable_bootstrap(500, false)
     }
 }

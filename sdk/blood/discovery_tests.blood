@@ -1,0 +1,29 @@
+namespace ttl_blood
+
+test "room lookup classification preserves live offline not-found refusal and decode boundaries" {
+    provide { std.sys.SystemEnv } {
+        let live_body = "{\"data\":{\"user\":{\"roomId\":\"7300000000000000001\",\"nickname\":\"Fixture\",\"uniqueId\":\"fixture\",\"status\":2,\"avatarThumb\":\"\"}}}"
+        let live = interpret_room_lookup("fixture", 200, live_body)
+        assert live.kind == .Live
+        assert live.room_id == "7300000000000000001"
+        assert live.to_resolution() is .Some(_)
+
+        let offline_body = "{\"data\":{\"user\":{\"roomId\":\"7300000000000000001\",\"nickname\":\"Fixture\",\"uniqueId\":\"fixture\",\"status\":4,\"avatarThumb\":\"\"}}}"
+        let offline = interpret_room_lookup("fixture", 200, offline_body)
+        assert offline.kind == .Offline
+        assert offline.room_id == "7300000000000000001"
+
+        let no_room = "{\"data\":{\"user\":{\"roomId\":\"0\",\"nickname\":\"Fixture\",\"uniqueId\":\"fixture\",\"status\":2,\"avatarThumb\":\"\"}}}"
+        let absent_room = interpret_room_lookup("fixture", 200, no_room)
+        assert absent_room.kind == .Offline
+        assert absent_room.room_id.is_empty()
+
+        let missing_user = "{\"data\":{}}"
+        assert interpret_room_lookup("fixture", 200, missing_user).kind == .NotFound
+        assert interpret_room_lookup("fixture", 200, "not json").kind == .Decode
+        assert interpret_room_lookup("fixture", 429, "").kind == .Status
+        let refused = "{\"status_code\":2483,\"status_msg\":\"Please login your account first\",\"data\":[]}"
+        assert interpret_room_lookup("fixture", 200, refused).kind == .Refused
+        assert room_lookup_url("@fixture").ends_with("uniqueId=fixture")
+    }
+}

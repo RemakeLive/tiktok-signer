@@ -1,0 +1,170 @@
+namespace ttl_blood
+
+pub struct RoomOwner {
+    pub id: str = "",
+    pub unique_id: str = "",
+    pub nickname: str = "",
+    pub sec_uid: str = "",
+    pub avatar_url: str = "",
+    pub follower_count: u64 = 0,
+    pub following_count: u64 = 0,
+}
+
+pub struct RoomInfo {
+    pub room_id: str = "",
+    pub title: str = "",
+    pub status: i64 = 0,
+    pub create_time: u64 = 0,
+    pub viewer_count: u64 = 0,
+    pub total_viewers: u64 = 0,
+    pub like_count: u64 = 0,
+    pub comment_count: u64 = 0,
+    pub share_count: u64 = 0,
+    pub follow_count: u64 = 0,
+    pub cover_url: str = "",
+    pub share_url: str = "",
+    pub owner: RoomOwner = RoomOwner {},
+}
+
+pub fn RoomInfo.is_live(info: RoomInfo) -> bool {
+    info.status == 2
+}
+
+pub struct Gift {
+    pub id: u64 = 0,
+    pub name: str = "",
+    pub describe: str = "",
+    pub diamond_count: u64 = 0,
+    pub combo: bool = false,
+    pub gift_type: u64 = 0,
+    pub icon_url: str = "",
+}
+
+priv fn number_at(cursor: std.json.Cursor, key: str) -> u64 {
+    let .Some(field) = (cursor.get_field(key) catch { std.json.Bad { .. } => return 0 }) else { return 0 }
+    match field.kind() catch { std.json.Bad { .. } => return 0 } {
+        .Number => (field.as_u64() catch { std.json.Bad { .. } => 0 }),
+        .Str => (try std.num.parse_u64(field.as_str() catch { std.json.Bad { .. } => return 0 })).ok() ?? 0,
+        _ => 0,
+    }
+}
+
+priv fn signed_number_at(cursor: std.json.Cursor, key: str) -> i64 {
+    let .Some(field) = (cursor.get_field(key) catch { std.json.Bad { .. } => return 0 }) else { return 0 }
+    match field.kind() catch { std.json.Bad { .. } => return 0 } {
+        .Number => (field.as_i64() catch { std.json.Bad { .. } => 0 }),
+        .Str => (try std.num.parse_i64(field.as_str() catch { std.json.Bad { .. } => return 0 })).ok() ?? 0,
+        _ => 0,
+    }
+}
+
+priv fn string_at(cursor: std.json.Cursor, key: str) -> str {
+    cursor.opt_str(key) catch { std.json.Bad { .. } => return "" } ?? ""
+}
+
+priv fn bool_at(cursor: std.json.Cursor, key: str) -> bool {
+    cursor.opt_bool(key) catch { std.json.Bad { .. } => return false } ?? false
+}
+
+priv fn first_url(image: std.json.Cursor) -> str {
+    let .Some(list) = (image.get_field("url_list") catch { std.json.Bad { .. } => return "" }) else { return "" }
+    let first = list.index(0) catch { std.json.Bad { .. } => return "" }
+    first.as_str() catch { std.json.Bad { .. } => "" }
+}
+
+priv fn webcast_status(body: str) -> Option<i64> {
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    if (root.kind() catch { std.json.Bad { .. } => return .None }) != .Object { return .None }
+    let .Some(field) = (root.get_field("status_code") catch { std.json.Bad { .. } => return .None }) else { return .None }
+    .Some(field.as_i64() catch { std.json.Bad { .. } => return .None })
+}
+
+/// TikTok's nonzero `status_code` refusal. Returns only a classification string; response bodies
+/// can carry request context and must not become public API error details.
+pub fn webcast_refusal_message(body: str) -> Option<str> {
+    let status = webcast_status(body) ?? return .None
+    if status == 0 { return .None }
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let data = root.get_field("data") catch { std.json.Bad { .. } => return .Some("refused") } ?? return .Some("refused")
+    let message = string_at(data, "message")
+    if !message.is_empty() { return .Some("status_code=$status: $message") }
+    let prompts = string_at(data, "prompts")
+    if !prompts.is_empty() { .Some("status_code=$status: $prompts") } else { .Some("status_code=$status") }
+}
+
+pub fn parse_room_info(body: str) -> Option<RoomInfo> {
+    if webcast_status(body)? != 0 { return .None }
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let data = root.get_field("data") catch { std.json.Bad { .. } => return .None } ?? return .None
+    let stats: Option<std.json.Cursor> = data.get_field("stats") catch { std.json.Bad { .. } => .None }
+    let owner: Option<std.json.Cursor> = data.get_field("owner") catch { std.json.Bad { .. } => .None }
+    let follow: Option<std.json.Cursor> = match owner {
+        .Some(value) => value.get_field("follow_info") catch { std.json.Bad { .. } => .None },
+        .None => Option<std.json.Cursor>.None,
+    }
+    .Some(RoomInfo {
+        room_id: string_at(data, "id_str"),
+        title: string_at(data, "title"),
+        status: signed_number_at(data, "status"),
+        create_time: number_at(data, "create_time"),
+        viewer_count: number_at(data, "user_count"),
+        total_viewers: match stats { .Some(value) => number_at(value, "total_user"), .None => 0 },
+        like_count: match stats { .Some(value) => number_at(value, "like_count"), .None => 0 },
+        comment_count: match stats { .Some(value) => number_at(value, "comment_count"), .None => 0 },
+        share_count: match stats { .Some(value) => number_at(value, "share_count"), .None => 0 },
+        follow_count: match stats { .Some(value) => number_at(value, "follow_count"), .None => 0 },
+        cover_url: match data.get_field("cover") catch { std.json.Bad { .. } => .None } { .Some(value) => first_url(value), .None => "" },
+        share_url: string_at(data, "share_url"),
+        owner: RoomOwner {
+            id: match owner { .Some(value) => string_at(value, "id_str"), .None => "" },
+            unique_id: match owner { .Some(value) => string_at(value, "display_id"), .None => "" },
+            nickname: match owner { .Some(value) => string_at(value, "nickname"), .None => "" },
+            sec_uid: match owner { .Some(value) => string_at(value, "sec_uid"), .None => "" },
+            avatar_url: match owner { .Some(value) => match value.get_field("avatar_thumb") catch { std.json.Bad { .. } => .None } { .Some(image) => first_url(image), .None => "" }, .None => "" },
+            follower_count: match follow { .Some(value) => number_at(value, "follower_count"), .None => 0 },
+            following_count: match follow { .Some(value) => number_at(value, "following_count"), .None => 0 },
+        },
+    })
+}
+
+pub fn parse_gift_list(body: str) -> Option<Vec<Gift>> {
+    if webcast_status(body)? != 0 { return .None }
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let data = root.get_field("data") catch { std.json.Bad { .. } => return .None } ?? return .None
+    let list = data.get_field("gifts") catch { std.json.Bad { .. } => return .None } ?? return .None
+    if (list.kind() catch { std.json.Bad { .. } => return .None }) != .Array { return .None }
+    let out: Vec<Gift> = []
+    loop {
+        let next = list.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(gift) = next else { break }
+        out.push(Gift {
+            id: number_at(gift, "id"),
+            name: string_at(gift, "name"),
+            describe: string_at(gift, "describe"),
+            diamond_count: number_at(gift, "diamond_count"),
+            combo: bool_at(gift, "combo"),
+            gift_type: number_at(gift, "type"),
+            icon_url: match gift.get_field("icon") catch { std.json.Bad { .. } => .None } { .Some(image) => first_url(image), .None => "" },
+        })
+    }
+    .Some(out)
+}
+
+pub fn room_info_json(info: RoomInfo) -> str {
+    let owner = info.owner
+    "{\"roomId\":${json_string(info.room_id)},\"title\":${json_string(info.title)},\"status\":${info.status},\"createTime\":${info.create_time},\"viewerCount\":${info.viewer_count},\"totalViewers\":${info.total_viewers},\"likeCount\":${info.like_count},\"commentCount\":${info.comment_count},\"shareCount\":${info.share_count},\"followCount\":${info.follow_count},\"coverUrl\":${json_string(info.cover_url)},\"shareUrl\":${json_string(info.share_url)},\"owner\":{\"id\":${json_string(owner.id)},\"uniqueId\":${json_string(owner.unique_id)},\"nickname\":${json_string(owner.nickname)},\"secUid\":${json_string(owner.sec_uid)},\"avatarUrl\":${json_string(owner.avatar_url)},\"followerCount\":${owner.follower_count},\"followingCount\":${owner.following_count}}}"
+}
+
+pub fn gift_json(gift: Gift) -> str {
+    "{\"id\":${gift.id},\"name\":${json_string(gift.name)},\"describe\":${json_string(gift.describe)},\"diamondCount\":${gift.diamond_count},\"combo\":${gift.combo},\"giftType\":${gift.gift_type},\"iconUrl\":${json_string(gift.icon_url)}}"
+}
+
+pub fn gifts_json(gifts: [Gift]) -> str {
+    let out = "["
+    for gift in gifts {
+        if out.len() > 1 { out.push(",") }
+        out.push(gift_json(gift))
+    }
+    out.push("]")
+    out
+}

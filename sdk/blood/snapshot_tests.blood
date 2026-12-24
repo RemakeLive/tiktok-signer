@@ -1,0 +1,43 @@
+namespace ttl_blood
+
+test "room info parser preserves initial state and owner metadata" {
+    let body = "{\"status_code\":0,\"data\":{\"id_str\":\"7300\",\"title\":\"Live title\",\"status\":2,\"create_time\":\"1770000000\",\"user_count\":42,\"cover\":{\"url_list\":[\"https://img.example/cover\"]},\"share_url\":\"https://www.tiktok.com/@c/live\",\"stats\":{\"total_user\":\"100\",\"like_count\":7,\"comment_count\":8,\"share_count\":9,\"follow_count\":10},\"owner\":{\"id_str\":\"11\",\"display_id\":\"creator\",\"nickname\":\"Creator\",\"sec_uid\":\"sec\",\"avatar_thumb\":{\"url_list\":[\"https://img.example/avatar\"]},\"follow_info\":{\"follower_count\":\"12\",\"following_count\":13}}}}"
+    let info = parse_room_info(body) ?? return assert false
+    assert info.room_id == "7300"
+    assert info.title == "Live title"
+    assert info.is_live()
+    assert info.create_time == 1770000000
+    assert info.viewer_count == 42
+    assert info.total_viewers == 100
+    assert info.like_count == 7
+    assert info.comment_count == 8
+    assert info.share_count == 9
+    assert info.follow_count == 10
+    assert info.cover_url == "https://img.example/cover"
+    assert info.owner.unique_id == "creator"
+    assert info.owner.follower_count == 12
+    assert info.owner.following_count == 13
+    assert room_info_json(info).contains("\"viewerCount\":42")
+}
+
+test "gift parser keeps costs and streak metadata" {
+    let body = "{\"status_code\":0,\"data\":{\"gifts\":[{\"id\":\"5528\",\"name\":\"Rose\",\"describe\":\"sent Rose\",\"diamond_count\":1,\"combo\":true,\"type\":1,\"icon\":{\"url_list\":[\"https://img.example/rose\"]}},{\"id\":1,\"name\":\"Free\",\"describe\":\"sent Free\",\"diamond_count\":\"0\",\"combo\":false,\"type\":2}]}}"
+    let gifts = parse_gift_list(body) ?? return assert false
+    assert gifts.len() == 2
+    assert gifts[0].id == 5528
+    assert gifts[0].name == "Rose"
+    assert gifts[0].diamond_count == 1
+    assert gifts[0].combo
+    assert gifts[0].gift_type == 1
+    assert gifts[0].icon_url == "https://img.example/rose"
+    assert gifts_json(gifts.view_of()).contains("\"diamondCount\":1")
+}
+
+test "webcast refusals are not decoded as empty snapshots" {
+    let refusal = "{\"data\":{\"message\":\"Request params error\",\"prompts\":\"Request params error\"},\"status_code\":10011}"
+    assert webcast_refusal_message(refusal) is .Some(_)
+    assert parse_room_info(refusal) is .None
+    assert parse_gift_list(refusal) is .None
+    assert parse_room_info("not json") is .None
+    assert parse_gift_list("{\"status_code\":0,\"data\":{\"gifts\":[]}}") is .Some(_)
+}

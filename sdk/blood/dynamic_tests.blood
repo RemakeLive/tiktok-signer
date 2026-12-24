@@ -1,0 +1,53 @@
+namespace ttl_blood
+
+priv fn dynamic_registry() -> SchemaRegistry needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    SchemaRegistry.parse(std.sys.Fs.read_text("schema/schema_registry.tsv")?)?
+}
+
+test "dynamic decoder resolves captured chat, nested user, scalar accessors, and unknown methods" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_DYNAMIC_TEST_SENTINEL") is .None
+        let reg = dynamic_registry()?
+        let captured = std.sys.Fs.read("../../fixtures/events/chat.pb")?
+        let event = decode_webcast_message(reg, "WebcastChatMessage", captured.view_of())
+        assert event.is_known()
+        assert !event.truncated
+        assert event.schema_name(reg) == "webcast.model.message.WebcastChatMessage"
+        assert event.text("content") == .Some("ese edificio de que es?")
+        let user = event.message("user") ?? SchemaObject {}
+        assert user.text("nickname") == .Some("Rolando")
+        assert user.text("display_id") == .Some("rolandodmf")
+        assert user.number("id") == .Some(6811680656739271686)
+
+        let future_payload_writer = proto.Writer.new()
+        future_payload_writer.uint64(7, 42)
+        let future_payload = future_payload_writer.finish()
+        let future = decode_webcast_message(reg, "WebcastFutureMessage", future_payload.view_of())
+        assert !future.is_known()
+        assert future.schema_name(reg) == "Unknown"
+        assert future.fields.len() == 1
+        assert future.fields[0].number == 7
+        assert future.fields[0].name == ""
+        match future.fields[0].value.clone() {
+            .Varint(value) => assert value == 42,
+            _ => assert false,
+        }
+
+        let user_writer = proto.Writer.new()
+        user_writer.uint64(1, 4242)
+        user_writer.string(3, "Ada")
+        let nested_user = user_writer.finish()
+        let chat_writer = proto.Writer.new()
+        chat_writer.bytes(2, nested_user.view_of())
+        chat_writer.string(3, "hello")
+        let chat_payload = chat_writer.finish()
+        let synthetic = decode_webcast_message(reg, "WebcastChatMessage", chat_payload.view_of())
+        assert synthetic.text("content") == .Some("hello")
+        assert synthetic.text("CONTENT") == .Some("hello")
+        let sender = synthetic.message("user") ?? SchemaObject {}
+        assert sender.text("nickname") == .Some("Ada")
+        assert sender.number("id") == .Some(4242)
+        assert synthetic.number("content") is .None
+        assert synthetic.text("user") is .None
+    }
+}

@@ -1,0 +1,202 @@
+namespace ttl_blood
+
+@derive(Copy, Eq)
+pub enum SchemaWireKind {
+    Varint,
+    Fixed64,
+    Fixed32,
+    String,
+    Bytes,
+    Message,
+}
+
+@derive(Copy, Eq)
+pub enum SchemaValueKind {
+    Double,
+    Float,
+    Int64,
+    Uint64,
+    Int32,
+    Fixed64,
+    Fixed32,
+    Bool,
+    String,
+    Message,
+    Bytes,
+    Uint32,
+    Enum,
+    Sfixed32,
+    Sfixed64,
+    Sint32,
+    Sint64,
+}
+
+@derive(Copy, Eq)
+pub enum SchemaCardinality {
+    Optional,
+    Required,
+    Repeated,
+}
+
+pub struct SchemaFieldInfo {
+    pub number: u32,
+    pub name: str,
+    pub json_name: str,
+    pub wire_kind: SchemaWireKind,
+    pub value_kind: SchemaValueKind,
+    pub type_name: str = "",
+    pub cardinality: SchemaCardinality,
+    pub is_map: bool = false,
+    pub oneof_name: str = "",
+    pub oneof_index: i32 = -1,
+    pub deprecated: bool = false,
+}
+
+pub struct SchemaMessageInfo {
+    pub name: str,
+    pub fields: Vec<SchemaFieldInfo>,
+    pub is_map_entry: bool,
+}
+
+pub struct SchemaRegistry {
+    pub messages: Vec<SchemaMessageInfo> = [],
+    pub by_name: std.Map<str, u64> = std.Map.new(),
+    pub enums: std.Map<str, Vec<(i32, str)>> = std.Map.new(),
+}
+
+priv fn wire_kind(text: str) -> SchemaWireKind fails { std.Malformed } {
+    match text {
+        "varint" => .Varint,
+        "fixed64" => .Fixed64,
+        "fixed32" => .Fixed32,
+        "string" => .String,
+        "bytes" => .Bytes,
+        "message" => .Message,
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+priv fn value_kind(text: str) -> SchemaValueKind fails { std.Malformed } {
+    match text {
+        "double" => .Double,
+        "float" => .Float,
+        "int64" => .Int64,
+        "uint64" => .Uint64,
+        "int32" => .Int32,
+        "fixed64" => .Fixed64,
+        "fixed32" => .Fixed32,
+        "bool" => .Bool,
+        "string" => .String,
+        "message" => .Message,
+        "bytes" => .Bytes,
+        "uint32" => .Uint32,
+        "enum" => .Enum,
+        "sfixed32" => .Sfixed32,
+        "sfixed64" => .Sfixed64,
+        "sint32" => .Sint32,
+        "sint64" => .Sint64,
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+priv fn cardinality(text: str) -> SchemaCardinality fails { std.Malformed } {
+    match text {
+        "optional" => .Optional,
+        "required" => .Required,
+        "repeated" => .Repeated,
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+priv fn flush_message(mut registry: SchemaRegistry, name: str, move fields: Vec<SchemaFieldInfo>, is_map_entry: bool) {
+    if name.is_empty() { return }
+    let index = registry.messages.len()
+    registry.messages.push(SchemaMessageInfo { name: name.clone(), fields: move fields, is_map_entry })
+    let _ = registry.by_name.put(name.clone(), index)
+}
+
+/// Parses the compact TSV generated from the pinned v3 FileDescriptorSet.
+pub fn SchemaRegistry.parse(text: str) -> SchemaRegistry fails { std.Malformed, std.Overflow } {
+    let registry = SchemaRegistry {}
+    let current_name = ""
+    let current_fields: Vec<SchemaFieldInfo> = []
+    let current_is_map_entry = false
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() == 0 { continue }
+        match parts[0] {
+            "M" => {
+                if parts.len() != 3 { fail std.Malformed { at: 0 } }
+                flush_message(mut registry, current_name.clone(), std.mem.replace(mut current_fields, []), current_is_map_entry)
+                current_name = parts[1].clone()
+                current_is_map_entry = parts[2] == "1"
+            },
+            "F" => {
+                if parts.len() != 13 { fail std.Malformed { at: 0 } }
+                current_fields.push(SchemaFieldInfo {
+                    number: std.num.parse_u32(parts[2])?,
+                    name: parts[3].clone(),
+                    json_name: parts[4].clone(),
+                    wire_kind: wire_kind(parts[5])?,
+                    value_kind: value_kind(parts[6])?,
+                    type_name: parts[7].clone(),
+                    cardinality: cardinality(parts[8])?,
+                    is_map: parts[9] == "1",
+                    oneof_name: if parts[10] == "-" { "" } else { parts[10].clone() },
+                    oneof_index: std.num.parse_i32(parts[11])?,
+                    deprecated: parts[12] == "1",
+                })
+            },
+            "E" => {
+                if parts.len() != 4 { fail std.Malformed { at: 0 } }
+                let number = std.num.parse_i32(parts[2])?
+                if registry.enums.contains_str(parts[1]) {
+                    let index = registry.enums.index_of_str(parts[1]) ?? 0
+                    std.Map.with_value_mut(mut registry.enums, index, |mut values: Vec<(i32, str)>| {
+                        values.push((number, parts[3].clone()))
+                    })
+                } else {
+                    let _ = registry.enums.put(parts[1].clone(), [(number, parts[3].clone())])
+                }
+            },
+            _ => fail std.Malformed { at: 0 },
+        }
+    }
+    flush_message(mut registry, current_name, std.mem.replace(mut current_fields, []), current_is_map_entry)
+    registry
+}
+
+pub fn SchemaRegistry.message_index(registry: SchemaRegistry, name: str) -> Option<u64> {
+    registry.by_name.lookup_str(name)
+}
+
+pub fn SchemaRegistry.method_index(registry: SchemaRegistry, method: str) -> Option<u64> {
+    if !method.starts_with("Webcast") { return .None }
+    let qualified = "webcast.model.message.$method"
+    match registry.by_name.lookup_str(qualified) {
+        .Some(index) => return .Some(index),
+        .None => (),
+    }
+    for i in 0u64..registry.messages.len() {
+        let name = registry.messages[i].name
+        let parts = name.split(".")
+        if parts.len() > 0 && parts[parts.len() - 1] == method { return .Some(i) }
+    }
+    .None
+}
+
+pub fn SchemaMessageInfo.field(schema: SchemaMessageInfo, number: u32) -> Option<u64> {
+    for i in 0u64..schema.fields.len() {
+        if schema.fields[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+pub fn SchemaRegistry.enum_value_name(registry: SchemaRegistry, enum_name: str, number: i32) -> Option<str> {
+    let values = registry.enums.lookup_str(enum_name) ?? return .None
+    for pair in values {
+        if pair.0 == number { return .Some(pair.1.clone()) }
+    }
+    .None
+}

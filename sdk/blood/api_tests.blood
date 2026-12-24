@@ -1,0 +1,30 @@
+namespace ttl_blood
+
+test "api state helpers initialize" {
+    let state = api_state_store(ApiConfig {})
+    std.sync.Shared.release_mutex<ApiState>(move state)
+}
+
+test "relay issuer helper initializes" {
+    let issuer = api_relay_issuer([("fixture-key", "fixture-customer")])
+    assert !issuer.issue("fixture-customer", "creator", api_key_fingerprint("fixture-key"), 0).is_empty()
+}
+
+test "snapshot gift cache expires and evicts bounded entries" {
+    let cache = GiftCache { ttl_ms: 100, capacity: 2 }
+    cache.put("one", fake_gifts(), 1_000)
+    cache.put("two", fake_gifts(), 1_000)
+    cache.put("three", fake_gifts(), 1_000)
+    assert cache.get("one", 1_001) is .None
+    assert cache.get("two", 1_001) is .Some(_)
+    assert cache.get("three", 1_001) is .Some(_)
+    assert cache.get("two", 1_101) is .None
+}
+
+test "authentication failure kind distinguishes missing and wrong bearer keys" {
+    let keys = [("fixture-key", "fixture-customer")]
+    assert authenticate_identity(keys, .Some("Bearer fixture-key")) is .Some(_)
+    assert authentication_error_kind(keys, .None) == .AuthenticationRequired
+    assert authentication_error_kind(keys, .Some("Basic fixture-key")) == .AuthenticationRequired
+    assert authentication_error_kind(keys, .Some("Bearer wrong")) == .InvalidApiKey
+}

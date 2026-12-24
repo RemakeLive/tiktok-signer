@@ -149,3 +149,36 @@ pub fn LiveClient.close(move client: LiveClient, timeout_ms: u64)
     let LiveClient { conn, .. } = client
     conn.close(http.WsClose.normal(), timeout_ms)
 }
+
+@derive(Copy, Eq)
+pub struct ReconnectPolicy {
+    pub max_attempts: u32 = 5,
+    pub initial_backoff_ms: u64 = 2_000,
+    pub max_backoff_ms: u64 = 60_000,
+}
+
+pub fn ReconnectPolicy.none() -> ReconnectPolicy {
+    ReconnectPolicy { max_attempts: 0 }
+}
+
+pub fn ReconnectPolicy.backoff_ms(policy: ReconnectPolicy, attempt: u32) -> u64 {
+    if attempt <= 1 { return std.num.min(policy.initial_backoff_ms, policy.max_backoff_ms) }
+    let shift = std.num.min(attempt - 1, 16).to_u64()
+    let multiplier = 1u64 << shift
+    let doubled = if policy.initial_backoff_ms > policy.max_backoff_ms / multiplier { policy.max_backoff_ms } else { policy.initial_backoff_ms * multiplier }
+    std.num.min(doubled, policy.max_backoff_ms)
+}
+
+@derive(Copy, Eq)
+pub enum ReconnectDecision {
+    Retry { delay_ms: u64, attempt: u32 },
+    Exhausted { attempts: u32 },
+    Disabled,
+}
+
+pub fn reconnect_decision(policy: ReconnectPolicy, consecutive_failures: u32) -> ReconnectDecision {
+    if policy.max_attempts == 0 { return .Disabled }
+    let attempt = consecutive_failures.saturating_add(1)
+    if attempt > policy.max_attempts { return .Exhausted { attempts: policy.max_attempts } }
+    .Retry { delay_ms: policy.backoff_ms(attempt), attempt }
+}

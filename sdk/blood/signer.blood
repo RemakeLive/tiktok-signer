@@ -84,7 +84,7 @@ priv fn options_json(options: Options) -> str {
     "{\"pinned\":${options.pinned}${json_field("userAgent", options.user_agent)}${json_field("cookie", options.cookie)}${json_field("xmst", options.stored_token)}$timeout}"
 }
 
-extern service TtlMobile {
+shareable extern service TtlMobile {
     fn open(bundle: [u8], options: [u8]) -> u64 = "ttl_mobile_open";
     fn sign(handle: u64, url: [u8], product: [u8]) -> Option<std.ffi.CStr> = "ttl_mobile_sign";
     fn socket_url(room_id: [u8], device_id: [u8]) -> Option<std.ffi.CStr> = "ttl_mobile_socket_url";
@@ -115,13 +115,28 @@ pub fn last_error() -> str needs { TtlMobile } {
 /// Warm QuickJS signer. Close it exactly once with `close`.
 pub linear struct Signer { priv handle: u64 }
 
-pub fn open(bundle: str, options: Options = Options {}) -> Option<Signer> needs { TtlMobile } {
+/// Raw process-lifetime handle variant for services that intentionally keep a warm signer until
+/// process exit. Prefer `open`/`close`; callers of this handle own the close discipline.
+pub fn open_handle(bundle: str, options: Options = Options {}) -> Option<u64> needs { TtlMobile } {
     let handle = TtlMobile.open(std.bytes.of_str(bundle), std.bytes.of_str(options_json(options)))
-    if handle == 0 { .None } else { .Some(Signer { handle }) }
+    if handle == 0 { .None } else { .Some(handle) }
+}
+
+pub fn sign_handle(handle: u64, url: str, product: Product) -> Option<str> needs { TtlMobile } {
+    take_string(TtlMobile.sign(handle, std.bytes.of_str(url), std.bytes.of_str(product_arg(product))))
+}
+
+pub fn close_handle(handle: u64) needs { TtlMobile } {
+    TtlMobile.close(handle)
+}
+
+pub fn open(bundle: str, options: Options = Options {}) -> Option<Signer> needs { TtlMobile } {
+    let handle = open_handle(bundle, options)?
+    .Some(Signer { handle })
 }
 
 pub fn sign(signer: Signer, url: str, product: Product) -> Option<str> needs { TtlMobile } {
-    take_string(TtlMobile.sign(signer.handle, std.bytes.of_str(url), std.bytes.of_str(product_arg(product))))
+    sign_handle(signer.handle, url, product)
 }
 
 /// The unsigned direct socket URL for `room_id`; pass an empty `device_id` to mint one.

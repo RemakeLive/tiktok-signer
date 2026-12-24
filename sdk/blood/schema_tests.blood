@@ -1,0 +1,26 @@
+namespace ttl_blood
+
+priv fn registry() -> SchemaRegistry needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    SchemaRegistry.parse(std.sys.Fs.read_text("schema/schema_registry.tsv")?)?
+}
+
+test "schema registry parses the complete pinned descriptor export" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_SCHEMA_TEST_SENTINEL") is .None
+        let reg = registry()?
+        assert reg.messages.len() == 811
+        assert reg.enums.len() == 169
+        let chat_index = reg.method_index("WebcastChatMessage") ?? 999999
+        assert chat_index != 999999
+        let chat = reg.messages[chat_index]
+        assert chat.name == "webcast.model.message.WebcastChatMessage"
+        let content_index = chat.field(3) ?? 999999
+        assert chat.fields[content_index].name == "content"
+        assert chat.fields[content_index].wire_kind == SchemaWireKind.String
+        let user_index = chat.field(2) ?? 999999
+        assert chat.fields[user_index].wire_kind == SchemaWireKind.Message
+        assert chat.fields[user_index].type_name == "webcast.model.base.user.User"
+        assert reg.method_index("WebcastFutureMessage") is .None
+        assert reg.method_index("RoomMessage") is .None
+    }
+}

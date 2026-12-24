@@ -1,0 +1,638 @@
+namespace ttl_blood
+
+pub const MAX_CONNECT_BODY_BYTES: u64 = 16_384
+
+@derive(Eq, Copy)
+pub enum ApiErrorKind {
+    InvalidUniqueId,
+    UserNotFound,
+    AuthenticationRequired,
+    InvalidApiKey,
+    InvalidRelayToken,
+    RateLimited,
+    DiscoveryFailed,
+    TikTokRefused,
+    SessionExpired,
+    ChallengeRequired,
+    SignerUnavailable,
+    SignFailed,
+    Internal,
+}
+
+pub struct ApiErrorInfo {
+    pub kind: ApiErrorKind,
+    pub retry_after_ms: Option<u64> = .None,
+    pub discovery_status: u16 = 0,
+    pub refusal_message: str = "",
+}
+
+pub fn api_error_code(kind: ApiErrorKind) -> str {
+    match kind {
+        .InvalidUniqueId => "INVALID_UNIQUE_ID",
+        .UserNotFound => "USER_NOT_FOUND",
+        .AuthenticationRequired => "AUTHENTICATION_REQUIRED",
+        .InvalidApiKey => "INVALID_API_KEY",
+        .InvalidRelayToken => "INVALID_RELAY_TOKEN",
+        .RateLimited => "RATE_LIMITED",
+        .DiscoveryFailed => "DISCOVERY_FAILED",
+        .TikTokRefused => "TIKTOK_REFUSED",
+        .SessionExpired => "SESSION_EXPIRED",
+        .ChallengeRequired => "CHALLENGE_REQUIRED",
+        .SignerUnavailable => "SIGNER_UNAVAILABLE",
+        .SignFailed => "SIGN_FAILED",
+        .Internal => "INTERNAL_ERROR",
+    }
+}
+
+pub fn api_error_status(kind: ApiErrorKind) -> u16 {
+    match kind {
+        .InvalidUniqueId => 400,
+        .UserNotFound => 404,
+        .AuthenticationRequired | .InvalidApiKey | .InvalidRelayToken => 401,
+        .RateLimited => 429,
+        .DiscoveryFailed | .TikTokRefused | .SessionExpired | .ChallengeRequired | .SignFailed => 502,
+        .SignerUnavailable => 503,
+        .Internal => 500,
+    }
+}
+
+pub fn api_error_retryable(kind: ApiErrorKind) -> bool {
+    match kind {
+        .RateLimited | .DiscoveryFailed | .SignerUnavailable | .SignFailed => true,
+        _ => false,
+    }
+}
+
+pub fn api_error_message(error: ApiErrorInfo) -> str {
+    match error.kind {
+        .InvalidUniqueId => "uniqueId must be a valid TikTok username",
+        .UserNotFound => "TikTok user could not be resolved",
+        .AuthenticationRequired => "authentication is required",
+        .InvalidApiKey => "API key is invalid",
+        .InvalidRelayToken => "relay token is invalid or expired",
+        .RateLimited => "Too many connection requests",
+        .DiscoveryFailed => "TikTok discovery failed",
+        .TikTokRefused => "TikTok refused the request",
+        .SessionExpired => "TikTok session is missing, expired, or insufficient",
+        .ChallengeRequired => "TikTok requires interactive verification",
+        .SignerUnavailable => "Signing service unavailable",
+        .SignFailed => "Signing failed",
+        .Internal => "internal server error",
+    }
+}
+
+priv fn response_json(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body).with_header("Content-Type", "application/json")
+}
+
+pub fn api_error_response(error: ApiErrorInfo, request_id: u64) -> http.Response {
+    let retry = match error.retry_after_ms {
+        .Some(ms) => ",\"retryAfterMs\":$ms",
+        .None => "",
+    }
+    let code = api_error_code(error.kind)
+    let message = api_error_message(error)
+    let body = "{\"error\":{\"code\":${json_string(code)},\"message\":${json_string(message)},\"retryable\":${api_error_retryable(error.kind)}$retry}}"
+    let response = response_json(api_error_status(error.kind), move body)
+        .with_header("Cache-Control", "no-store")
+        .with_header("x-request-id", "$request_id")
+    if error.retry_after_ms is .Some(ms) {
+        response.with_header("Retry-After", "${std.num.max((ms + 999) / 1_000, 1)}")
+    } else {
+        response
+    }
+}
+
+pub struct ApiMetrics {
+    pub connect_requests_total: u64 = 0,
+    pub connect_success_total: u64 = 0,
+    pub connect_offline_total: u64 = 0,
+    pub connect_errors_total: u64 = 0,
+    pub discovery_requests_total: u64 = 0,
+    pub discovery_cache_hits_total: u64 = 0,
+    pub discovery_cache_misses_total: u64 = 0,
+    pub sign_requests_total: u64 = 0,
+    pub sign_success_total: u64 = 0,
+    pub sign_failure_total: u64 = 0,
+    pub rate_limit_rejections_total: u64 = 0,
+    pub relay_token_issuance_total: u64 = 0,
+}
+
+pub fn ApiMetrics.render(metrics: ApiMetrics, signer_capacity: u64) -> str {
+    "# HELP ttl_connect_requests_total Connect requests received.\n# TYPE ttl_connect_requests_total counter\nttl_connect_requests_total ${metrics.connect_requests_total}\n# HELP ttl_connect_success_total Live connection descriptors issued.\n# TYPE ttl_connect_success_total counter\nttl_connect_success_total ${metrics.connect_success_total}\n# HELP ttl_connect_offline_total Offline creator responses.\n# TYPE ttl_connect_offline_total counter\nttl_connect_offline_total ${metrics.connect_offline_total}\n# HELP ttl_connect_errors_total Connect errors.\n# TYPE ttl_connect_errors_total counter\nttl_connect_errors_total ${metrics.connect_errors_total}\n# HELP ttl_discovery_requests_total TikTok discovery lookups.\n# TYPE ttl_discovery_requests_total counter\nttl_discovery_requests_total ${metrics.discovery_requests_total}\n# HELP ttl_discovery_cache_hits_total Room cache hits.\n# TYPE ttl_discovery_cache_hits_total counter\nttl_discovery_cache_hits_total ${metrics.discovery_cache_hits_total}\n# HELP ttl_discovery_cache_misses_total Room cache misses.\n# TYPE ttl_discovery_cache_misses_total counter\nttl_discovery_cache_misses_total ${metrics.discovery_cache_misses_total}\n# HELP ttl_sign_requests_total Signing requests.\n# TYPE ttl_sign_requests_total counter\nttl_sign_requests_total ${metrics.sign_requests_total}\n# HELP ttl_sign_success_total Successful signatures.\n# TYPE ttl_sign_success_total counter\nttl_sign_success_total ${metrics.sign_success_total}\n# HELP ttl_sign_failure_total Failed signatures.\n# TYPE ttl_sign_failure_total counter\nttl_sign_failure_total ${metrics.sign_failure_total}\n# HELP ttl_rate_limit_rejections_total Local capacity and quota rejections.\n# TYPE ttl_rate_limit_rejections_total counter\nttl_rate_limit_rejections_total ${metrics.rate_limit_rejections_total}\n# HELP ttl_signer_capacity Configured signing concurrency.\n# TYPE ttl_signer_capacity gauge\nttl_signer_capacity $signer_capacity\n"
+}
+
+pub struct GiftCacheEntry {
+    pub gifts: Vec<Gift>,
+    pub expires_at_ms: u64,
+}
+
+pub struct GiftCache {
+    entries: std.Map<str, GiftCacheEntry> = std.Map.new(),
+    pub ttl_ms: u64 = 600_000,
+    pub capacity: u64 = 8,
+}
+
+pub fn GiftCache.get(cache: GiftCache, room_id: str, now_ms: u64) -> Option<Vec<Gift>> {
+    match cache.entries.lookup_str(room_id) {
+        .Some(entry) if entry.expires_at_ms > now_ms => .Some(entry.gifts.clone()),
+        _ => .None,
+    }
+}
+
+pub fn GiftCache.put(mut cache: GiftCache, room_id: str, move gifts: Vec<Gift>, now_ms: u64) {
+    let expired: Vec<str> = []
+    for key in cache.entries.keys() {
+        if cache.entries.lookup_str(key) is .Some(entry) && entry.expires_at_ms <= now_ms { expired.push(key.clone()) }
+    }
+    for key in expired { let _ = cache.entries.remove(key) }
+    if cache.entries.len() >= cache.capacity && !cache.entries.contains_str(room_id) {
+        let keys = cache.entries.keys()
+        if !keys.is_empty() { let _ = cache.entries.remove(keys[0]) }
+    }
+    cache.entries.insert(room_id.clone(), GiftCacheEntry { gifts: move gifts, expires_at_ms: now_ms.saturating_add(cache.ttl_ms) })
+}
+
+pub struct ApiState {
+    pub cache: RoomCache,
+    pub limiter: RateLimiter,
+    pub metrics: ApiMetrics = ApiMetrics {},
+    pub gift_cache: GiftCache = GiftCache {},
+    pub next_request_id: u64 = 0,
+}
+
+pub struct ApiConfig {
+    pub connect_requests_per_minute: u64 = 120,
+    pub unique_creators_per_minute: u64 = 60,
+    pub room_cache_capacity: u64 = 10_000,
+    pub max_concurrent_signs: u64 = 32,
+    pub max_concurrent_discovery: u64 = 64,
+    pub max_concurrent_requests: u64 = 256,
+    pub room_cache_ttl_ms: u64 = 30_000,
+    pub offline_cache_ttl_ms: u64 = 15_000,
+    pub not_found_cache_ttl_ms: u64 = 45_000,
+}
+
+pub fn ApiState.new(config: ApiConfig) -> ApiState {
+    ApiState {
+        cache: RoomCache.new(config.room_cache_ttl_ms, config.offline_cache_ttl_ms, config.not_found_cache_ttl_ms, config.room_cache_capacity),
+        limiter: RateLimiter.new(config.connect_requests_per_minute, config.unique_creators_per_minute, config.room_cache_capacity),
+    }
+}
+
+pub fn parse_api_keys(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for item in raw.split(",") {
+        let trimmed = item.trim()
+        if trimmed.is_empty() { continue }
+        let (key, customer) = match (try std.text.split_once(trimmed, "=")) {
+            .Ok(pair) => (pair.before, pair.after.trim()),
+            .Err(_) => (trimmed.clone(), "api-key"),
+        }
+        if !key.is_empty() {
+            out.push((key, if customer.is_empty() { "api-key" } else { customer.clone() }))
+        }
+    }
+    out
+}
+
+pub struct AuthenticatedIdentity {
+    pub customer_id: str,
+    pub key_fingerprint: str,
+}
+
+pub fn authenticate_identity(keys: [(str, str)], authorization: Option<str>) -> Option<AuthenticatedIdentity> {
+    if keys.len() == 0 {
+        return .Some(AuthenticatedIdentity { customer_id: "anonymous", key_fingerprint: ANONYMOUS_KEY_FINGERPRINT })
+    }
+    let header = authorization ?? return .None
+    let key = header.strip_prefix("Bearer ") ?? return .None
+    for pair in keys {
+        if pair.0 == key {
+            return .Some(AuthenticatedIdentity { customer_id: pair.1.clone(), key_fingerprint: api_key_fingerprint(key) })
+        }
+    }
+    .None
+}
+
+pub fn authentication_error_kind(keys: [(str, str)], authorization: Option<str>) -> ApiErrorKind {
+    if authorization is .None { return .AuthenticationRequired }
+    let header = authorization ?? ""
+    if !header.starts_with("Bearer ") { return .AuthenticationRequired }
+    for pair in keys {
+        if pair.0 == (header.strip_prefix("Bearer ") ?? "") { return .AuthenticationRequired }
+    }
+    .InvalidApiKey
+}
+
+priv fn parse_unique_id_body(body: [u8]) -> Option<str> {
+    if body.len() > MAX_CONNECT_BODY_BYTES { return .None }
+    let text = std.text.from_utf8_slice(body) ?? return .None
+    let cursor = std.json.Cursor.new(text)
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object { return .None }
+    let unique: Option<str> = .None
+    let fields: u64 = 0
+    loop {
+        let next = cursor.next_field() catch { std.json.Bad { .. } => return .None }
+        let .Some(field) = next else { break }
+        fields += 1
+        if field.key_eq("uniqueId") {
+            unique = .Some(field.value.as_str() catch { std.json.Bad { .. } => return .None })
+        } else {
+            return .None
+        }
+    }
+    if fields != 1 { return .None }
+    unique
+}
+
+priv fn is_session_expired_refusal(message: str) -> bool {
+    let lower = std.text.ascii_lower_str(message)
+    lower.contains("status_code=2483") || lower.contains("status_code=20003") || lower.contains("please login your account first") || lower.contains("user doesn't login")
+}
+
+priv fn classify_refusal(message: str) -> ApiErrorInfo {
+    let lower = std.text.ascii_lower_str(message)
+    if is_session_expired_refusal(message) { return ApiErrorInfo { kind: .SessionExpired, refusal_message: message.clone() } }
+    if lower.contains("captcha") || lower.contains("prove you are human") || lower.contains("verification required") {
+        return ApiErrorInfo { kind: .ChallengeRequired, refusal_message: message.clone() }
+    }
+    ApiErrorInfo { kind: .TikTokRefused, refusal_message: message.clone() }
+}
+
+priv fn classify_discovery(result: DiscoveryResult) -> ApiErrorInfo {
+    match result.kind {
+        .Status => if result.http_status == 429 {
+            ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(1_500), discovery_status: result.http_status }
+        } else if result.http_status == 401 || result.http_status == 403 || result.http_status == 412 {
+            ApiErrorInfo { kind: .TikTokRefused, discovery_status: result.http_status }
+        } else {
+            ApiErrorInfo { kind: .DiscoveryFailed, discovery_status: result.http_status }
+        },
+        .Refused => classify_refusal(result.message),
+        .Decode | .Transport => ApiErrorInfo { kind: .DiscoveryFailed },
+        .NotFound => ApiErrorInfo { kind: .UserNotFound },
+        _ => ApiErrorInfo { kind: .DiscoveryFailed },
+    }
+}
+
+priv struct ConnectOutcome {
+    response: Option<http.Response> = .None,
+    error: Option<ApiErrorInfo> = .None,
+}
+
+priv fn connect_response_json(unique_id: str, room_id: str, connection: SignedConnection, relay_token: str, request_id: u64) -> http.Response {
+    let body = "{\"version\":1,\"uniqueId\":${json_string(unique_id)},\"roomId\":${json_string(room_id)},\"status\":\"live\",\"connection\":{\"url\":${json_string(connection.url)},\"cookies\":${json_string(connection.cookies)},\"userAgent\":${json_string(connection.user_agent)}},\"relayToken\":${json_string(relay_token)}}"
+    response_json(200, move body).with_header("Cache-Control", "no-store").with_header("x-request-id", "$request_id")
+}
+
+priv fn offline_response_json(unique_id: str, request_id: u64) -> http.Response {
+    let body = "{\"version\":1,\"uniqueId\":${json_string(unique_id)},\"status\":\"offline\"}"
+    response_json(200, move body).with_header("Cache-Control", "no-store").with_header("x-request-id", "$request_id")
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
+}
+
+priv fn fake_resolution(unique_id: str) -> RoomResolution {
+    if unique_id == "offline" {
+        .Offline { room_id: .None, status: 0, nickname: "" }
+    } else if unique_id == "missing" {
+        .NotFound
+    } else {
+        .Live { room_id: "7300000000000000001", status: 2, nickname: "Fixture" }
+    }
+}
+
+priv fn snapshot_error(kind: DiscoveryKind, status: u16, message: str) -> ApiErrorInfo {
+    match kind {
+        .Status => if status == 429 { ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(1_500), discovery_status: status } } else if status == 401 || status == 403 || status == 412 { ApiErrorInfo { kind: .TikTokRefused, discovery_status: status } } else { ApiErrorInfo { kind: .DiscoveryFailed, discovery_status: status } },
+        .Refused => classify_refusal(message),
+        .Decode | .Transport => ApiErrorInfo { kind: .DiscoveryFailed },
+        _ => ApiErrorInfo { kind: .DiscoveryFailed },
+    }
+}
+
+priv fn snapshot_offline_json(unique_id: str, room_id: Option<str>, request_id: u64) -> http.Response {
+    let room = match room_id {
+        .Some(id) => ",\"roomId\":${json_string(id)}",
+        .None => "",
+    }
+    let body = "{\"version\":1,\"uniqueId\":${json_string(unique_id)}$room,\"status\":\"offline\"}"
+    response_json(200, move body).with_header("Cache-Control", "no-store").with_header("x-request-id", "$request_id")
+}
+
+priv fn snapshot_live_json(unique_id: str, room_id: str, info: RoomInfo, gifts: [Gift], request_id: u64) -> http.Response {
+    let body = "{\"version\":1,\"uniqueId\":${json_string(unique_id)},\"roomId\":${json_string(room_id)},\"status\":\"live\",\"roomInfo\":${room_info_json(info)},\"gifts\":${gifts_json(gifts)}}"
+    response_json(200, move body).with_header("Cache-Control", "no-store").with_header("x-request-id", "$request_id")
+}
+
+priv fn fake_room_info(room_id: str) -> RoomInfo {
+    RoomInfo {
+        room_id: room_id.clone(),
+        title: "Fixture live",
+        status: 2,
+        create_time: 1_770_000_000,
+        viewer_count: 42,
+        total_viewers: 100,
+        like_count: 7,
+        comment_count: 3,
+        share_count: 2,
+        follow_count: 1,
+        owner: RoomOwner { id: "11", unique_id: "fixture", nickname: "Fixture", follower_count: 12, following_count: 13 },
+    }
+}
+
+priv fn fake_gifts() -> Vec<Gift> {
+    [Gift { id: 5528, name: "Rose", describe: "sent Rose", diamond_count: 1, combo: true, gift_type: 1 }]
+}
+
+priv fn api_state_store(config: ApiConfig) -> std.sync.Shared<std.sync.Mutex<ApiState>> {
+    std.sync.Shared.new_mutex<ApiState>(ApiState.new(config))
+}
+
+priv fn api_relay_issuer(keys: [(str, str)]) -> RelayTokenIssuer {
+    RelayTokenIssuer.new(keys)
+}
+
+priv fn api_request_slots(config: ApiConfig) -> std.sync.Semaphore {
+    std.sync.Semaphore.new(config.max_concurrent_requests)
+}
+
+priv fn api_discovery_slots(config: ApiConfig) -> std.sync.Semaphore {
+    std.sync.Semaphore.new(config.max_concurrent_discovery)
+}
+
+priv fn api_signing_slots(config: ApiConfig) -> std.sync.Semaphore {
+    std.sync.Semaphore.new(config.max_concurrent_signs)
+}
+
+/// HTTP connect broker. The handler is deliberately room-only: there is no route that accepts
+/// or signs an arbitrary URL. Raw cookie material is returned only in the authenticated response,
+/// never in logs or metrics.
+pub layer BloodApi(move api_keys: Vec<(str, str)>, move config: ApiConfig, fake_resolver: bool): http.App needs { http.Client, SessionService, std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<ApiState>> = api_state_store(config)
+    let relay_tokens: RelayTokenIssuer = api_relay_issuer(api_keys)
+    let request_slots: std.sync.Semaphore = api_request_slots(config)
+    let discovery_slots: std.sync.Semaphore = api_discovery_slots(config)
+    let signing_slots: std.sync.Semaphore = api_signing_slots(config)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/healthz", 0u32)?
+        b.add(.Get, "/readyz", 1u32)?
+        b.add(.Get, "/metrics", 2u32)?
+        b.add(.Post, "/v1/connect", 3u32)?
+        b.add(.Post, "/v1/snapshot", 4u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id() {
+            0u32 => response_json(200, "{\"status\":\"ok\"}"),
+            1u32 => response_json(200, "{\"status\":\"ok\"}"),
+            2u32 => {
+                let rendered = std.sync.Shared.with_mutex<ApiState, str>(state, |mut st: ApiState| -> str { st.metrics.render(config.max_concurrent_signs) })
+                http.Response.text(200, move rendered).with_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            },
+            3u32 => {
+                let request_id = std.sync.Shared.with_mutex<ApiState, u64>(state, |mut st: ApiState| -> u64 {
+                    st.next_request_id = st.next_request_id.saturating_add(1)
+                    st.metrics.connect_requests_total += 1
+                    st.next_request_id
+                })
+                let identity = authenticate_identity(api_keys.view_of(), req.header("authorization"))
+                if identity is .None {
+                    return api_error_response(ApiErrorInfo { kind: authentication_error_kind(api_keys.view_of(), req.header("authorization")) }, request_id)
+                }
+                let auth = identity ?? AuthenticatedIdentity { customer_id: "anonymous", key_fingerprint: ANONYMOUS_KEY_FINGERPRINT }
+                let .Some(input_unique) = parse_unique_id_body(req.body_bytes()) else {
+                    return api_error_response(ApiErrorInfo { kind: .InvalidUniqueId }, request_id)
+                }
+                let .Some(unique_id) = normalize_unique_id(input_unique) else {
+                    return api_error_response(ApiErrorInfo { kind: .InvalidUniqueId }, request_id)
+                }
+                let clock_now = now_ms()
+                let limited = std.sync.Shared.with_mutex<ApiState, Option<RateDecision>>(state, |mut st: ApiState| -> Option<RateDecision> {
+                    st.limiter.check(auth.customer_id, unique_id, clock_now)
+                })
+                if limited is .Some(decision) {
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.rate_limit_rejections_total += 1 })
+                    return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(decision.retry_after_ms) }, request_id)
+                }
+                if !request_slots.try_acquire_one() {
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.rate_limit_rejections_total += 1 })
+                    return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(250) }, request_id)
+                }
+                defer request_slots.release(1)
+
+                let cached = std.sync.Shared.with_mutex<ApiState, Option<RoomResolution>>(state, |mut st: ApiState| -> Option<RoomResolution> {
+                    let hit = st.cache.get(unique_id, clock_now)
+                    if hit is .Some(_) { st.metrics.discovery_cache_hits_total += 1 } else { st.metrics.discovery_cache_misses_total += 1 }
+                    hit
+                })
+                let resolution = if cached is .Some(_) {
+                    cached ?? .NotFound
+                } else {
+                    if !discovery_slots.try_acquire_one() {
+                        return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(500) }, request_id)
+                    }
+                    defer discovery_slots.release(1)
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.discovery_requests_total += 1 })
+                    let resolved = if fake_resolver {
+                        fake_resolution(unique_id)
+                    } else {
+                        let client = DiscoveryClient { session_cookie: SessionService.cookie_header() }
+                        let discovery = client.room_lookup(unique_id)
+                        match discovery.to_resolution() {
+                            .Some(value) => value,
+                            .None => return api_error_response(classify_discovery(discovery), request_id),
+                        }
+                    }
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.cache.put(unique_id, resolved.clone(), clock_now) })
+                    resolved
+                }
+                match resolution {
+                    .NotFound => api_error_response(ApiErrorInfo { kind: .UserNotFound }, request_id),
+                    .Offline { .. } => {
+                        std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.connect_offline_total += 1 })
+                        offline_response_json(unique_id, request_id)
+                    },
+                    .Live { room_id, .. } => {
+                        if !signing_slots.try_acquire_one() {
+                            std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.rate_limit_rejections_total += 1 })
+                            return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(500) }, request_id)
+                        }
+                        defer signing_slots.release(1)
+                        std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.sign_requests_total += 1 })
+                        let signed = SessionService.sign_room(room_id, clock_now)
+                        if signed is .None {
+                            std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| {
+                                st.metrics.sign_failure_total += 1
+                                st.metrics.connect_errors_total += 1
+                                st.cache.invalidate(unique_id)
+                            })
+                            return api_error_response(ApiErrorInfo { kind: .SignFailed }, request_id)
+                        }
+                        let connection = signed ?? SignedConnection { url: "", cookies: "", user_agent: "" }
+                        std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| {
+                            st.metrics.sign_success_total += 1
+                            st.metrics.connect_success_total += 1
+                            st.metrics.relay_token_issuance_total += 1
+                        })
+                        let token = relay_tokens.issue(auth.customer_id, unique_id, auth.key_fingerprint, clock_now)
+                        connect_response_json(unique_id, room_id, connection, token, request_id)
+                    },
+                }
+            },
+            4u32 => {
+                let request_id = std.sync.Shared.with_mutex<ApiState, u64>(state, |mut st: ApiState| -> u64 {
+                    st.next_request_id = st.next_request_id.saturating_add(1)
+                    st.next_request_id
+                })
+                let identity = authenticate_identity(api_keys.view_of(), req.header("authorization"))
+                if identity is .None {
+                    return api_error_response(ApiErrorInfo { kind: authentication_error_kind(api_keys.view_of(), req.header("authorization")) }, request_id)
+                }
+                let auth = identity ?? AuthenticatedIdentity { customer_id: "anonymous", key_fingerprint: ANONYMOUS_KEY_FINGERPRINT }
+                let .Some(input_unique) = parse_unique_id_body(req.body_bytes()) else {
+                    return api_error_response(ApiErrorInfo { kind: .InvalidUniqueId }, request_id)
+                }
+                let .Some(unique_id) = normalize_unique_id(input_unique) else {
+                    return api_error_response(ApiErrorInfo { kind: .InvalidUniqueId }, request_id)
+                }
+                let clock_now = now_ms()
+                let limited = std.sync.Shared.with_mutex<ApiState, Option<RateDecision>>(state, |mut st: ApiState| -> Option<RateDecision> {
+                    st.limiter.check(auth.customer_id, unique_id, clock_now)
+                })
+                if limited is .Some(decision) {
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.rate_limit_rejections_total += 1 })
+                    return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(decision.retry_after_ms) }, request_id)
+                }
+                if !request_slots.try_acquire_one() {
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.rate_limit_rejections_total += 1 })
+                    return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(250) }, request_id)
+                }
+                defer request_slots.release(1)
+                let cached = std.sync.Shared.with_mutex<ApiState, Option<RoomResolution>>(state, |mut st: ApiState| -> Option<RoomResolution> {
+                    let hit = st.cache.get(unique_id, clock_now)
+                    if hit is .Some(_) { st.metrics.discovery_cache_hits_total += 1 } else { st.metrics.discovery_cache_misses_total += 1 }
+                    hit
+                })
+                let resolution = if cached is .Some(_) {
+                    cached ?? .NotFound
+                } else {
+                    if !discovery_slots.try_acquire_one() {
+                        return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(500) }, request_id)
+                    }
+                    defer discovery_slots.release(1)
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.metrics.discovery_requests_total += 1 })
+                    let resolved = if fake_resolver {
+                        fake_resolution(unique_id)
+                    } else {
+                        let client = DiscoveryClient { session_cookie: SessionService.cookie_header() }
+                        let discovery = client.room_lookup(unique_id)
+                        match discovery.to_resolution() {
+                            .Some(value) => value,
+                            .None => return api_error_response(classify_discovery(discovery), request_id),
+                        }
+                    }
+                    std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.cache.put(unique_id, resolved.clone(), clock_now) })
+                    resolved
+                }
+                match resolution {
+                    .NotFound => api_error_response(ApiErrorInfo { kind: .UserNotFound }, request_id),
+                    .Offline { room_id, .. } => snapshot_offline_json(unique_id, room_id, request_id),
+                    .Live { room_id, .. } => {
+                        let info = if fake_resolver {
+                            fake_room_info(room_id)
+                        } else {
+                            if !discovery_slots.try_acquire_one() {
+                                return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(500) }, request_id)
+                            }
+                            defer discovery_slots.release(1)
+                            let client = DiscoveryClient { session_cookie: SessionService.cookie_header() }
+                            let read = client.room_info(room_id)
+                            if read.kind != .Live || read.info is .None {
+                                return api_error_response(snapshot_error(read.kind, read.http_status, read.message), request_id)
+                            }
+                            read.info ?? fake_room_info(room_id)
+                        }
+                        if !info.is_live() {
+                            return snapshot_offline_json(unique_id, .Some(room_id), request_id)
+                        }
+                        let cached_gifts = std.sync.Shared.with_mutex<ApiState, Option<Vec<Gift>>>(state, |mut st: ApiState| -> Option<Vec<Gift>> {
+                            st.gift_cache.get(room_id, clock_now)
+                        })
+                        let gifts = if cached_gifts is .Some(_) {
+                            cached_gifts ?? []
+                        } else if fake_resolver {
+                            let fixture = fake_gifts()
+                            std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.gift_cache.put(room_id, fixture.clone(), clock_now) })
+                            fixture
+                        } else {
+                            if !discovery_slots.try_acquire_one() {
+                                return api_error_response(ApiErrorInfo { kind: .RateLimited, retry_after_ms: .Some(500) }, request_id)
+                            }
+                            defer discovery_slots.release(1)
+                            let client = DiscoveryClient { session_cookie: SessionService.cookie_header() }
+                            let read = client.gift_list(room_id)
+                            if read.kind != .Live {
+                                return api_error_response(snapshot_error(read.kind, read.http_status, read.message), request_id)
+                            }
+                            std.sync.Shared.with_mutex<ApiState, ()>(state, |mut st: ApiState| { st.gift_cache.put(room_id, read.gifts.clone(), clock_now) })
+                            read.gifts
+                        }
+                        snapshot_live_json(unique_id, room_id, info, gifts.view_of(), request_id)
+                    },
+                }
+            },
+            _ => http.Response.status(404),
+        }
+    }
+}
+
+pub fn ApiConfig.from_env(defaults: ApiConfig) -> ApiConfig needs { std.sys.Env } {
+    ApiConfig {
+        connect_requests_per_minute: env_u64_or("CONNECT_REQUESTS_PER_MINUTE", defaults.connect_requests_per_minute),
+        unique_creators_per_minute: env_u64_or("UNIQUE_CREATORS_PER_MINUTE", defaults.unique_creators_per_minute),
+        room_cache_capacity: std.num.max(env_u64_or("ROOM_CACHE_CAPACITY", defaults.room_cache_capacity), 1),
+        max_concurrent_signs: std.num.max(env_u64_or("MAX_CONCURRENT_SIGNS", defaults.max_concurrent_signs), 1),
+        max_concurrent_discovery: std.num.max(env_u64_or("MAX_CONCURRENT_DISCOVERY", defaults.max_concurrent_discovery), 1),
+        max_concurrent_requests: std.num.max(env_u64_or("MAX_CONCURRENT_REQUESTS", defaults.max_concurrent_requests), 1),
+    }
+}
+
+priv fn env_u64_or(name: str, default: u64) -> u64 needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(raw) => (try std.num.parse_u64(raw)).ok() ?? default,
+        .None => default,
+    }
+}
+
+/// Parses `host:port` into the IPv4 host-byte-order address used by `http.serve_with`.
+/// Only IPv4 and `localhost` are supported, matching the package server's address model.
+pub fn parse_ipv4_bind(bind: str) -> Option<(u32, u16)> {
+    let pair = (try std.text.rsplit_once(bind, ":")).ok()?
+    let port_u64 = (try std.num.parse_u64(pair.after)).ok()?
+    if port_u64 > 65_535 { return .None }
+    let host = pair.before.trim()
+    if host == "0.0.0.0" { return .Some((http.ANY_ADDR, port_u64.to_u16())) }
+    if std.text.ascii_lower_str(host) == "localhost" || host == "127.0.0.1" {
+        return .Some((http.LOOPBACK, port_u64.to_u16()))
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let addr: u32 = 0
+    for part in parts {
+        let value = (try std.num.parse_u64(part)).ok()?
+        if value > 255 { return .None }
+        addr = (addr << 8) | value.to_u32()
+    }
+    .Some((addr, port_u64.to_u16()))
+}
+
+pub fn ipv4_is_loopback(addr: u32) -> bool {
+    (addr & 0xff00_0000) == 0x7f00_0000
+}

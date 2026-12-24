@@ -1,0 +1,203 @@
+namespace ttl_blood
+
+pub const ROOM_LOOKUP_APP_ID: str = "1988"
+pub const ROOM_LOOKUP_SOURCE_TYPE: str = "54"
+pub const DISCOVERY_MAX_BODY_BYTES: u64 = 1_048_576
+pub const DISCOVERY_TIMEOUT_MS: u64 = 10_000
+
+@derive(Eq)
+pub enum DiscoveryKind {
+    Live,
+    Offline,
+    NotFound,
+    Status,
+    Refused,
+    Decode,
+    Transport,
+}
+
+pub struct DiscoveryResult {
+    pub kind: DiscoveryKind,
+    pub unique_id: str = "",
+    pub room_id: str = "",
+    pub nickname: str = "",
+    pub room_status: i64 = 0,
+    pub title: str = "",
+    pub http_status: u16 = 0,
+    pub message: str = "",
+}
+
+pub fn DiscoveryResult.is_live(result: DiscoveryResult) -> bool {
+    result.kind == .Live
+}
+
+pub fn DiscoveryResult.to_resolution(result: DiscoveryResult) -> Option<RoomResolution> {
+    match result.kind {
+        .Live => .Some(.Live { room_id: result.room_id.clone(), status: result.room_status, nickname: result.nickname.clone() }),
+        .Offline => .Some(.Offline {
+            room_id: if is_usable_room_id(result.room_id) { .Some(result.room_id.clone()) } else { .None },
+            status: result.room_status,
+            nickname: result.nickname.clone(),
+        }),
+        .NotFound => .Some(.NotFound),
+        _ => .None,
+    }
+}
+
+pub fn room_lookup_url(unique_id: str) -> str {
+    let normalized = if unique_id.starts_with("@") { unique_id[1..] } else { unique_id }
+    "https://www.tiktok.com/api-live/user/room/?aid=$ROOM_LOOKUP_APP_ID&sourceType=$ROOM_LOOKUP_SOURCE_TYPE&uniqueId=$normalized"
+}
+
+priv fn discovery_decode(unique_id: str, message: str) -> DiscoveryResult {
+    DiscoveryResult { kind: .Decode, unique_id: unique_id.clone(), message: message.clone() }
+}
+
+priv fn cursor_text(value: std.json.Cursor, key: str) -> str {
+    (value.opt_str(key) catch { std.json.Bad { .. } => .None }) ?? ""
+}
+
+priv fn cursor_i64(value: std.json.Cursor, key: str) -> Option<i64> {
+    value.opt_i64(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn object_field(value: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let field = value.get_field(key) catch { std.json.Bad { .. } => return .None }
+    let cursor = field ?? return .None
+    let kind = cursor.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object { return .None }
+    .Some(cursor)
+}
+
+/// Classify the unsigned `uniqueId -> room` response exactly at the boundary the Rust
+/// implementation uses: only valid JSON without `data.user` may become not-found; malformed
+/// or schema-shifted JSON stays decode/transport evidence.
+pub fn interpret_room_lookup(unique_id: str, status: u16, body: str) -> DiscoveryResult {
+    if status < 200 || status >= 300 {
+        return DiscoveryResult { kind: .Status, unique_id: unique_id.clone(), http_status: status, message: "room lookup failed" }
+    }
+    let cursor = std.json.Cursor.new(body)
+    let root_kind = cursor.kind() catch { std.json.Bad { .. } => return discovery_decode(unique_id, "unexpected lookup response") }
+    if root_kind != .Object {
+        return discovery_decode(unique_id, "unexpected lookup response")
+    }
+    let status_code = cursor.opt_i64("status_code") catch { std.json.Bad { .. } => return discovery_decode(unique_id, "unexpected lookup response") }
+    if status_code is .Some(code) && code != 0 {
+        if code == 10202 {
+            return DiscoveryResult { kind: .NotFound, unique_id: unique_id.clone() }
+        }
+        let detail = (cursor.opt_str("status_msg") catch { std.json.Bad { .. } => .None }) ?? "request refused"
+        return DiscoveryResult { kind: .Refused, unique_id: unique_id.clone(), message: "status_code=$code: $detail" }
+    }
+    let data = object_field(cursor, "data") ?? return DiscoveryResult { kind: .NotFound, unique_id: unique_id.clone() }
+    let user = object_field(data, "user") ?? return DiscoveryResult { kind: .NotFound, unique_id: unique_id.clone() }
+    let live_room = object_field(data, "liveRoom")
+    let room_id = cursor_text(user, "roomId")
+    let user_status = cursor_i64(user, "status")
+    let room_status = match (user_status, live_room) {
+        (.Some(value), _) => value,
+        (.None, .Some(room)) => cursor_i64(room, "status") ?? 0,
+        _ => 0,
+    }
+    if !is_usable_room_id(room_id) {
+        return DiscoveryResult { kind: .Offline, unique_id: unique_id.clone(), room_status: 0 }
+    }
+    let title = match live_room {
+        .Some(room) => cursor_text(room, "title"),
+        .None => "",
+    }
+    DiscoveryResult {
+        kind: if is_live_status(room_status) { .Live } else { .Offline },
+        unique_id: cursor_text(user, "uniqueId"),
+        room_id: room_id.clone(),
+        nickname: cursor_text(user, "nickname"),
+        room_status,
+        title,
+    }
+}
+
+pub struct DiscoveryClient {
+    pub session_cookie: str = "",
+    pub timeout_ms: u64 = DISCOVERY_TIMEOUT_MS,
+}
+
+pub fn DiscoveryClient.room_lookup(client: DiscoveryClient, unique_id: str) -> DiscoveryResult needs { http.Client } {
+    let request = http.ClientRequest.get(room_lookup_url(unique_id))
+        .with_timeout(http.ClientTimeout { connect_ms: client.timeout_ms, headers_ms: client.timeout_ms, total_ms: client.timeout_ms, idle_ms: client.timeout_ms })
+        .with_max_response_bytes(DISCOVERY_MAX_BODY_BYTES)
+    if !client.session_cookie.is_empty() {
+        request = request.with_header("cookie", client.session_cookie) catch { _ => return DiscoveryResult { kind: .Transport, unique_id: unique_id.clone(), message: "invalid cookie header" } }
+    }
+    let response = http.Client.execute(request) catch { _ => return DiscoveryResult { kind: .Transport, unique_id: unique_id.clone(), message: "discovery transport failed" } }
+    let body = std.text.from_utf8_lossy(response.body.view_of())
+    interpret_room_lookup(unique_id, response.status, body)
+}
+
+pub const SNAPSHOT_MAX_BODY_BYTES: u64 = 16_777_216
+pub const WEBCAST_APP_LANGUAGE: str = "en"
+pub const WEBCAST_DEVICE_PLATFORM: str = "web"
+
+pub fn webcast_room_url(path: str, room_id: str) -> str {
+    "https://webcast.tiktok.com/webcast/$path/?aid=$ROOM_LOOKUP_APP_ID&app_language=$WEBCAST_APP_LANGUAGE&device_platform=$WEBCAST_DEVICE_PLATFORM&room_id=$room_id"
+}
+
+pub struct RoomInfoRead {
+    pub kind: DiscoveryKind,
+    pub info: Option<RoomInfo> = .None,
+    pub http_status: u16 = 0,
+    pub message: str = "",
+}
+
+pub struct GiftListRead {
+    pub kind: DiscoveryKind,
+    pub gifts: Vec<Gift> = [],
+    pub http_status: u16 = 0,
+    pub message: str = "",
+}
+
+pub fn interpret_room_info_read(status: u16, body: str) -> RoomInfoRead {
+    if status < 200 || status >= 300 { return RoomInfoRead { kind: .Status, http_status: status, message: "snapshot discovery failed" } }
+    if body.is_empty() { return RoomInfoRead { kind: .Transport, message: "endpoint accepted the request but returned nothing" } }
+    if webcast_refusal_message(body) is .Some(message) { return RoomInfoRead { kind: .Refused, message } }
+    match parse_room_info(body) {
+        .Some(info) => RoomInfoRead { kind: .Live, info: .Some(info) },
+        .None => RoomInfoRead { kind: .Decode, message: "unexpected room/info response" },
+    }
+}
+
+pub fn interpret_gift_list_read(status: u16, body: str) -> GiftListRead {
+    if status < 200 || status >= 300 { return GiftListRead { kind: .Status, http_status: status, message: "snapshot discovery failed" } }
+    if body.is_empty() { return GiftListRead { kind: .Transport, message: "endpoint accepted the request but returned nothing" } }
+    if webcast_refusal_message(body) is .Some(message) { return GiftListRead { kind: .Refused, message } }
+    match parse_gift_list(body) {
+        .Some(gifts) => GiftListRead { kind: .Live, gifts },
+        .None => GiftListRead { kind: .Decode, message: "unexpected gift/list response" },
+    }
+}
+
+priv fn read_webcast(client: DiscoveryClient, path: str, room_id: str, max_bytes: u64) -> (u16, Option<str>) needs { http.Client } {
+    let request = http.ClientRequest.get(webcast_room_url(path, room_id))
+        .with_timeout(http.ClientTimeout { connect_ms: client.timeout_ms, headers_ms: client.timeout_ms, total_ms: client.timeout_ms, idle_ms: client.timeout_ms })
+        .with_max_response_bytes(max_bytes)
+        .with_header("referer", "https://www.tiktok.com/") ?? return (0, .None)
+    let request2 = request.with_header("origin", "https://www.tiktok.com") ?? return (0, .None)
+    if !client.session_cookie.is_empty() {
+        let request3 = request2.with_header("cookie", client.session_cookie) ?? return (0, .None)
+        let response = http.Client.execute(request3) catch { _ => return (0, .None) }
+        return (response.status, .Some(std.text.from_utf8_lossy(response.body.view_of())))
+    }
+    let response = http.Client.execute(request2) catch { _ => return (0, .None) }
+    (response.status, .Some(std.text.from_utf8_lossy(response.body.view_of())))
+}
+
+pub fn DiscoveryClient.room_info(client: DiscoveryClient, room_id: str) -> RoomInfoRead needs { http.Client } {
+    let (status, body) = read_webcast(client, "room/info", room_id, SNAPSHOT_MAX_BODY_BYTES)
+    if body is .None { return RoomInfoRead { kind: .Transport, message: "discovery transport failed" } }
+    interpret_room_info_read(status, body ?? "")
+}
+
+pub fn DiscoveryClient.gift_list(client: DiscoveryClient, room_id: str) -> GiftListRead needs { http.Client } {
+    let (status, body) = read_webcast(client, "gift/list", room_id, SNAPSHOT_MAX_BODY_BYTES)
+    if body is .None { return GiftListRead { kind: .Transport, message: "discovery transport failed" } }
+    interpret_gift_list_read(status, body ?? "")
+}

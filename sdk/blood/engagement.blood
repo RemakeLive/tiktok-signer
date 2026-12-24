@@ -1,0 +1,98 @@
+namespace ttl_blood
+
+pub const MAX_ENGAGEMENT_EVENT_BYTES: u64 = 1_048_576
+pub const MAX_ENGAGEMENT_COUNT: u64 = 1_000_000_000
+
+pub struct EngagementCount {
+    pub room_id: str,
+    pub msg_id: str,
+    pub timestamp: u64,
+    pub metric: str,
+    pub count: u64,
+    pub group_id: Option<str> = .None,
+}
+
+pub enum EngagementCountError {
+    TooLarge,
+    Decode,
+    WrongRoom,
+}
+
+/// Decode one transport batch into the public aggregate rows exposed by `/v1/engagement`.
+/// Raw payloads, cookies and per-user event data are dropped here; only room-scoped counts remain.
+pub fn engagement_counts(registry: SchemaRegistry, payload: [u8], room: u64) -> std.Result<Vec<EngagementCount>, EngagementCountError> {
+    if payload.len() > MAX_ENGAGEMENT_EVENT_BYTES { return .Err(.TooLarge) }
+    let batch = match (try decode_event_batch(payload)) {
+        .Ok(value) => value,
+        .Err(_) => return .Err(.Decode),
+    }
+    let out: Vec<EngagementCount> = []
+    for row in batch.messages {
+        if row.is_history { continue }
+        let event = decode_webcast_message(registry, row.method, row.payload.view_of())
+        if event.truncated || !event.is_known() { continue }
+        let .Some(common) = event.message("common") else { continue }
+        if common.truncated || common.warning { continue }
+        let .Some(actual_room) = common.number("room_id") else { continue }
+        if actual_room != room { return .Err(.WrongRoom) }
+        let .Some(msg) = common.number("msg_id") else { continue }
+        if msg == 0 || (row.message_id != 0 && msg != row.message_id) { continue }
+        let .Some(timestamp) = common.number("create_time") else { continue }
+        if timestamp == 0 { continue }
+        let metric = ""
+        let count: u64 = 0
+        let group: Option<str> = .None
+        if row.method == "WebcastLikeMessage" {
+            metric = "likes"
+            count = event.number("count") ?? 0
+        } else if row.method == "WebcastChatMessage" {
+            metric = "comments"
+            count = 1
+        } else if row.method == "WebcastGiftMessage" {
+            let group_id = event.number("group_id") ?? 0
+            let repeat_end = (event.number("repeat_end") ?? 0) != 0
+            if group_id == 0 || (repeat_end && group_id > 0) {
+                metric = "gifts"
+                count = std.num.max(event.number("repeat_count") ?? 0, 1)
+                if group_id > 0 { group = .Some("$group_id") }
+            }
+        } else if row.method == "WebcastSocialMessage" {
+            let action = event.number("action") ?? 0
+            if action == 1 {
+                metric = "follows"
+                count = 1
+            } else if action == 3 {
+                metric = "shares"
+                count = 1
+            }
+        }
+        if metric.is_empty() || count == 0 || count > MAX_ENGAGEMENT_COUNT { continue }
+        out.push(EngagementCount {
+            room_id: "$room",
+            msg_id: "$msg",
+            timestamp,
+            metric,
+            count,
+            group_id: group,
+        })
+    }
+    .Ok(out)
+}
+
+pub fn engagement_count_json(row: EngagementCount) -> str {
+    let group = match row.group_id {
+        .Some(id) => ",\"groupId\":${json_string(id)}",
+        .None => "",
+    }
+    "{\"roomId\":${json_string(row.room_id)},\"msgId\":${json_string(row.msg_id)},\"timestamp\":${row.timestamp},\"metric\":${json_string(row.metric)},\"count\":${row.count}$group}"
+}
+
+pub fn engagement_counts_json(rows: [EngagementCount]) -> str {
+    let out = "["
+    for row in rows {
+        if out.len() > 1 { out.push(",") }
+        out.push(engagement_count_json(row))
+    }
+    out.push("]")
+    out
+}

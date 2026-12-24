@@ -1,0 +1,43 @@
+namespace ttl_blood
+
+priv fn uri_safe(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '.' || c == '_' || c == '~' || c == ':' || c == '/' || c == '?' ||
+        c == '#' || c == '[' || c == ']' || c == '@' || c == '!' || c == '$' || c == '&' ||
+        c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' ||
+        c == '=' || c == '%'
+}
+
+priv fn upper_hex(value: u8) -> str {
+    match value {
+        0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4", 5 => "5", 6 => "6", 7 => "7",
+        8 => "8", 9 => "9", 10 => "A", 11 => "B", 12 => "C", 13 => "D", 14 => "E", 15 => "F",
+        _ => "0",
+    }
+}
+
+/// Percent-encode only what common HTTP client URI parsers reject, leaving existing `%XX`
+/// escapes intact. This is the repair measured by `ttl-sign-core`: it makes browser-shaped
+/// socket URIs parseable without disturbing the bytes TikTok signed semantically.
+pub fn sanitize_uri(uri: str) -> str {
+    let clean = true
+    for c in uri.chars() {
+        if !uri_safe(c) { clean = false }
+    }
+    if clean { return uri.clone() }
+    let out = ""
+    for c in uri.chars() {
+        if uri_safe(c) {
+            std.text.push_char(mut out, c)
+        } else {
+            let encoded = ""
+            std.text.push_char(mut encoded, c)
+            for byte in std.bytes.of_str(encoded) {
+                out.push("%")
+                out.push(upper_hex(byte >> 4))
+                out.push(upper_hex(byte & 15))
+            }
+        }
+    }
+    out
+}

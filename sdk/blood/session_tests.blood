@@ -1,0 +1,92 @@
+namespace ttl_blood
+
+test "signed socket descriptor validation accepts only the expected room signature shape" {
+    provide { std.sys.SystemEnv } {
+        let good = "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=x"
+        assert validate_signed_socket_url(good, "7300")
+        assert validate_signed_socket_url("wss://webcast-ws.us.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Bogus=x", "7300")
+        assert !validate_signed_socket_url(good, "7301")
+        assert !validate_signed_socket_url("https://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=x", "7300")
+        assert !validate_signed_socket_url("wss://evil.example/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=x", "7300")
+        assert !validate_signed_socket_url("wss://webcast-ws.tiktok.com/other/?room_id=7300&X-Gnarly=x", "7300")
+        assert !validate_signed_socket_url("wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&room_id=7301&X-Gnarly=x", "7300")
+        assert !validate_signed_socket_url("wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=", "7300")
+        assert !validate_signed_socket_url("wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=x#fragment", "7300")
+    }
+}
+
+test "session snapshots expose identity state without leaking cookie values" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TtlMobile } {
+        let bundle = std.sys.Fs.read_text(std.sys.Env.var("TTL_BUNDLE") ?? "../../target/webmssdk.js")?
+        let cookies = CookieJar.parse("ttwid=guest-secret; tt_webid_v2=7300000000000000001")
+        let manager = SessionManager.new(.Guest, cookies, .Some("7300000000000000001"), bundle, "fixture-agent") ?? return assert false
+        let snapshot = manager.snapshot()
+        assert snapshot.generation == 0
+        assert snapshot.device_id == .Some("7300000000000000001")
+        assert snapshot.cookies.redacted() == "ttwid=[REDACTED]; tt_webid_v2=[REDACTED]"
+        assert manager.cookie_header().contains("guest-secret")
+        manager.close()
+    }
+}
+
+test "session service signs a validated room descriptor" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TtlMobile, std.tasks.PoolTasks, http.LiteralLookup, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, http.Client.Live } {
+        let bundle = std.sys.Fs.read_text(std.sys.Env.var("TTL_BUNDLE") ?? "../../target/webmssdk.js")?
+        let cookies = CookieJar.parse("ttwid=fixture-ttwid; tt_webid_v2=7300000000000000001")
+        provide { SessionLayer(.Guest, move cookies, .Some("7300000000000000001"), move bundle, "fixture-agent") } {
+            let signed = SessionService.sign_room("7300000000000000001", 0) ?? return assert false
+            assert validate_signed_socket_url(signed.url, "7300000000000000001")
+            assert signed.cookies.contains("ttwid=")
+            assert signed.user_agent == "fixture-agent"
+        }
+    }
+}
+
+test "raw signing steps work with fixture identity" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, TtlMobile } {
+        let bundle = std.sys.Fs.read_text(std.sys.Env.var("TTL_BUNDLE") ?? "../../target/webmssdk.js")?
+        let cookies = CookieJar.parse("ttwid=fixture-ttwid; tt_webid_v2=7300000000000000001")
+        let unsigned = socket_url("7300000000000000001", "7300000000000000001") ?? return assert false
+        let .Some(signer) = open(bundle, Options { user_agent: .Some("fixture-agent"), cookie: .Some(cookies.to_cookie_string()) }) else { return assert false }
+        defer close(move signer)
+        let signed = sign(signer, unsigned, .Ws) ?? return assert false
+        assert validate_signed_socket_url(sanitize_uri(signed), "7300000000000000001")
+    }
+}
+
+test "signed url validation stages" {
+    let url = "wss://webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=x"
+    let room_id = "7300"
+    assert !room_id.is_empty()
+    for byte in std.bytes.of_str(room_id) { assert byte >= '0' && byte <= '9' }
+    let rest = url.strip_prefix("wss://") ?? return assert false
+    assert rest == "webcast-ws.tiktok.com/webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=x"
+    let slash = rest.find("/") ?? return assert false
+    assert slash == 21
+    let host = rest[0..slash]
+    assert host == "webcast-ws.tiktok.com"
+    let path_and_query = rest[slash + 1..]
+    assert path_and_query == "webcast/im/ws_proxy/ws_reuse_supplement/?room_id=7300&X-Gnarly=x"
+    let question = path_and_query.find("?") ?? return assert false
+    let path = path_and_query[0..question]
+    assert path == "webcast/im/ws_proxy/ws_reuse_supplement/"
+    let query = path_and_query[question + 1..].clone()
+    assert query == "room_id=7300&X-Gnarly=x"
+    let rooms: u64 = 0
+    let room_matches: u64 = 0
+    let signatures: u64 = 0
+    for pair in query.split("&") {
+        if pair.starts_with("room_id=") {
+            rooms += 1
+            if pair[8..] == room_id { room_matches += 1 }
+        }
+        let eq = pair.find("=") ?? continue
+        let key = pair[0..eq]
+        let value = pair[eq + 1..]
+        if (key == "X-Gnarly" || key == "X-Bogus") && !value.is_empty() { signatures += 1 }
+    }
+    assert rooms == 1
+    assert room_matches == 1
+    assert signatures == 1
+    assert validate_signed_socket_url(url, room_id)
+}

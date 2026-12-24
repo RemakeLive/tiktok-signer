@@ -186,7 +186,7 @@ pub fn heartbeat(room_id: u64, sequence_id: u64) -> PushFrame {
     PushFrame { payload_encoding: "pb", payload_type: "hb", payload: bytes }
 }
 
-pub fn decode_webcast_message(data: [u8]) -> WebcastMessage fails { proto.Error } {
+pub fn decode_transport_webcast_message(data: [u8]) -> WebcastMessage fails { proto.Error } {
     let r = proto.Reader.new(data, proto.Options.standard())?
     let out = WebcastMessage {}
     while r.next(data)? is .Some(field) {
@@ -210,7 +210,7 @@ pub fn decode_event_batch(data: [u8]) -> EventBatch fails { proto.Error } {
         match field.number() {
             1 => {
                 let nested = r.bytes_view(data, field)?
-                out.messages.push(decode_webcast_message(nested)?)
+                out.messages.push(decode_transport_webcast_message(nested)?)
             },
             2 => out.cursor = read_string_or_empty(r, data, field),
             5 => out.internal_ext = read_string_or_empty(r, data, field),

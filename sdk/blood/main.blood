@@ -12,7 +12,7 @@ priv fn env_required(name: str) -> Option<str> needs { std.sys.Env, std.sys.Stdi
 
 
 priv fn bootstrap() -> u8
-    needs { std.sys.Env, std.sys.Stdio, http.Client, TtlMobile }
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client, TtlMobile }
     fails { std.sys.IoError } {
     let user_agent = std.sys.Env.var("TTL_USER_AGENT") ?? user_agent() ?? ""
     match try bootstrap_guest_identity(user_agent) {
@@ -88,12 +88,133 @@ priv fn probe() -> u8
     }
 }
 
+
+priv fn counts_mode() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let .Some(path) = std.sys.Env.arg(1) else {
+        std.sys.Stdio.eprintln("counts requires <batch.pb> <room_id>")
+        return 2
+    }
+    let .Some(room_raw) = std.sys.Env.arg(2) else {
+        std.sys.Stdio.eprintln("counts requires <batch.pb> <room_id>")
+        return 2
+    }
+    let room = std.num.parse_u64(room_raw)?
+    let payload = std.sys.Fs.read(path)?
+    let registry = SchemaRegistry.parse(std.sys.Fs.read_text("schema/schema_registry.tsv")?)?
+    match engagement_counts(registry, payload.view_of(), room) {
+        .Ok(rows) => {
+            std.sys.Stdio.write_out("${engagement_counts_json(rows.view_of())}
+")?
+            0
+        },
+        .Err(kind) => {
+            let label = match kind {
+                .TooLarge => "too-large",
+                .Decode => "decode",
+                .WrongRoom => "wrong-room",
+            }
+            std.sys.Stdio.eprintln("counts failed: $label")
+            1
+        },
+    }
+}
+
+priv fn read_optional_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    (try std.sys.Fs.read_text(path)).ok()
+}
+
+priv fn configured_session_cookies() -> Option<CookieJar> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("TTL_SESSION_COOKIE") is .Some(raw) {
+        return .Some(CookieJar.parse(raw))
+    }
+    let path = match std.sys.Env.var("TTL_SESSION_FILE") {
+        .Some(explicit) => Option<str>.Some(explicit),
+        .None => match std.sys.Env.var("XDG_CONFIG_HOME") {
+            .Some(base) => Option<str>.Some("$base/ttl-signer/session"),
+            .None => match std.sys.Env.var("USERPROFILE") {
+                .Some(base) => Option<str>.Some("$base/.config/ttl-signer/session"),
+                .None => Option<str>.None,
+            },
+        },
+    }
+    let raw = read_optional_text(path ?? "")?.trim()
+    if raw.is_empty() { return .None }
+    .Some(CookieJar.parse(raw))
+}
+
+priv fn server_session(fake_resolver: bool, user_agent: str) -> Option<(SessionMode, CookieJar, Option<str>)>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, http.Client } {
+    if fake_resolver {
+        let cookies = CookieJar.parse("ttwid=fixture-ttwid; tt_webid_v2=7300000000000000001")
+        return .Some((.Guest, cookies, .Some("7300000000000000001")))
+    }
+    if configured_session_cookies() is .Some(cookies) {
+        if cookies.is_empty() || !cookies.has_required_for_ws() { return .None }
+        let mode = if cookies.is_authenticated() { SessionMode.Authenticated } else { SessionMode.Guest }
+        return .Some((mode, cookies, cookies.device_id()))
+    }
+    match try bootstrap_guest_identity(user_agent) {
+        .Ok(identity) => .Some((.Guest, identity.cookies, identity.device_id)),
+        .Err(_) => .None,
+    }
+}
+
+priv fn api_bind_from_env() -> (u32, u16) needs { std.sys.Env } {
+    let bind = std.sys.Env.var("HTTP_BIND") ?? (std.sys.Env.var("TTL_BIND") ?? "127.0.0.1:8080")
+    parse_ipv4_bind(bind) ?? (http.LOOPBACK, 8080u16)
+}
+
+priv fn serve_api(fake_resolver: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, TtlMobile, http.Client }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let bundle_path = std.sys.Env.var("TTL_BUNDLE") ?? "../../target/webmssdk.js"
+    let bundle = std.sys.Fs.read_text(bundle_path)?
+    let user_agent = std.sys.Env.var("TTL_USER_AGENT") ?? user_agent() ?? ""
+    let keys = parse_api_keys(std.sys.Env.var("API_KEYS") ?? "")
+    let (addr, port) = api_bind_from_env()
+    if keys.len() == 0 && !ipv4_is_loopback(addr) {
+        std.sys.Stdio.eprintln("non-loopback binding requires API_KEYS")
+        return 2
+    }
+    let config = ApiConfig.from_env(ApiConfig {})
+    let .Some((mode, cookies, device_id)) = server_session(fake_resolver, user_agent) else {
+        std.sys.Stdio.eprintln("session bootstrap failed")
+        return 1
+    }
+    try {
+        provide { SessionLayer(mode, move cookies, move device_id, move bundle, move user_agent) } {
+            provide { BloodApi(move keys, move config, fake_resolver) } {
+            http.serve_with(port, http.ServeOptions { addr }, |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+            }
+        }
+    } catch {
+        SessionError.Signer => {
+            std.sys.Stdio.eprintln("signer initialization failed")
+            return 1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("server failed: io")
+            return 1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("server failed: routes")
+            return 1
+        },
+    }
+    0
+}
+
 pub fn main() -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.Overflow } {
-    provide { TtlMobile, http.DnsLookup } {
+    provide { TtlMobile, http.DnsLookup, std.tasks.PoolTasks, http.Client.Live } {
         let mode = std.sys.Env.arg(0) ?? ""
         if mode == "probe" { return probe()? }
+        if mode == "serve" { return serve_api(false)? }
+        if mode == "serve-fake" { return serve_api(true)? }
+        if mode == "counts" { return counts_mode()? }
         if mode == "bootstrap" {
             provide { std.tasks.PoolTasks, http.Client.Live } {
                 return bootstrap()?
