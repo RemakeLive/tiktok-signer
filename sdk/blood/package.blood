@@ -1,0 +1,21 @@
+Package {
+    name: "ttl_blood"
+    version: "0.1.0"
+    entry: "ttl_blood.main"
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "ttl_mobile_open",
+            "ttl_mobile_sign",
+            "ttl_mobile_close",
+            "ttl_mobile_free_str",
+            "ttl_mobile_last_error",
+            "ttl_mobile_socket_url",
+            "ttl_mobile_user_agent",
+        ]
+        common: Link {
+            libs: ["ttl_sign_mobile"],
+            lib_dirs: ["native"],
+        }
+    }
+}

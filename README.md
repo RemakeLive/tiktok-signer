@@ -42,6 +42,14 @@ See the native documentation for ownership, callback threading, defensive limits
 C examples, and cross-platform artifacts. Mobile and native frontends share the
 same cancellable Rust transport loop.
 
+## Blood SDK
+
+The [Blood SDK](sdk/blood/README.md) exposes the verified `ttl-sign-mobile`
+QuickJS boundary to Blood: a linear signer handle, signing products, direct-socket
+URL construction and owned-string cleanup. It does not reimplement TikTok's private
+bytecode; it binds the same pinned `webmssdk` path used by the Rust and Java
+frontends.
+
 ## Status
 
 Verified against live rooms on 2026-08-18 with no browser: discovery, `room/info` and `gift/list`

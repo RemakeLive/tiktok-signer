@@ -1,0 +1,140 @@
+namespace ttl_blood
+
+/// Blood bindings for `ttl-sign-mobile`'s panic-safe C ABI.
+///
+/// The actual signing implementation remains TikTok's pinned `webmssdk` bundle
+/// executing in QuickJS. This package owns the Blood-side types, JSON options,
+/// handle lifetime and string ownership boundary.
+@derive(Copy)
+pub enum Product {
+    Fetch,
+    Frontier,
+    Ws,
+}
+
+priv fn product_arg(product: Product) -> str {
+    match product {
+        .Fetch => "fetch",
+        .Frontier => "frontier",
+        .Ws => "ws",
+    }
+}
+
+pub struct Options {
+    pub user_agent: Option<str> = .None,
+    pub cookie: Option<str> = .None,
+    /// Stored `xmst`; TikTok returns it as `msToken`.
+    pub stored_token: Option<str> = .None,
+    /// Test-only deterministic profile. Never use for live traffic.
+    pub pinned: bool = false,
+    /// Engine call deadline, 1..=600000 ms; `None` uses the native default.
+    pub timeout_ms: Option<u64> = .None,
+}
+
+priv fn hex_digit(value: u32) -> str {
+    match value {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+/// `value` as the contents of a JSON string, including escapes for every control character.
+priv fn json_escape(value: str) -> str {
+    let out = ""
+    for c in value.chars() {
+        if c == 8 { out.push("\\b") }
+        else if c == 9 { out.push("\\t") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 12 { out.push("\\f") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c < 32 { out.push("\\u00${hex_digit(c / 16)}${hex_digit(c % 16)}") }
+        else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+priv fn json_field(name: str, value: Option<str>) -> str {
+    match value {
+        .Some(text) => ",\"$name\":\"${json_escape(text)}\"",
+        .None => "",
+    }
+}
+
+priv fn options_json(options: Options) -> str {
+    let timeout = match options.timeout_ms {
+        .Some(ms) => ",\"timeoutMs\":$ms",
+        .None => "",
+    }
+    "{\"pinned\":${options.pinned}${json_field("userAgent", options.user_agent)}${json_field("cookie", options.cookie)}${json_field("xmst", options.stored_token)}$timeout}"
+}
+
+extern service TtlMobile {
+    fn open(bundle: [u8], options: [u8]) -> u64 = "ttl_mobile_open";
+    fn sign(handle: u64, url: [u8], product: [u8]) -> Option<std.ffi.CStr> = "ttl_mobile_sign";
+    fn socket_url(room_id: [u8], device_id: [u8]) -> Option<std.ffi.CStr> = "ttl_mobile_socket_url";
+    fn user_agent() -> Option<std.ffi.CStr> = "ttl_mobile_user_agent";
+    fn last_error() -> std.ffi.CStr = "ttl_mobile_last_error";
+    fn free_str(text: u64) = "ttl_mobile_free_str";
+    fn close(handle: u64) = "ttl_mobile_close";
+}
+
+priv fn take_string(raw: Option<std.ffi.CStr>) -> Option<str> needs { TtlMobile } {
+    let .Some(c) = raw else { return .None }
+    let text = try { c.to_str()? } catch {
+        std.Malformed { .. } => {
+            TtlMobile.free_str(c.as_ptr())
+            return .None
+        },
+    }
+    TtlMobile.free_str(c.as_ptr())
+    .Some(text)
+}
+
+pub fn last_error() -> str needs { TtlMobile } {
+    try { TtlMobile.last_error().to_str()? } catch {
+        std.Malformed { .. } => "native error is not UTF-8",
+    }
+}
+
+/// Warm QuickJS signer. Close it exactly once with `close`.
+pub linear struct Signer { priv handle: u64 }
+
+pub fn open(bundle: str, options: Options = Options {}) -> Option<Signer> needs { TtlMobile } {
+    let handle = TtlMobile.open(std.bytes.of_str(bundle), std.bytes.of_str(options_json(options)))
+    if handle == 0 { .None } else { .Some(Signer { handle }) }
+}
+
+pub fn sign(signer: Signer, url: str, product: Product) -> Option<str> needs { TtlMobile } {
+    take_string(TtlMobile.sign(signer.handle, std.bytes.of_str(url), std.bytes.of_str(product_arg(product))))
+}
+
+/// The unsigned direct socket URL for `room_id`; pass an empty `device_id` to mint one.
+pub fn socket_url(room_id: str, device_id: str = "") -> Option<str> needs { TtlMobile } {
+    take_string(TtlMobile.socket_url(std.bytes.of_str(room_id), std.bytes.of_str(device_id)))
+}
+
+/// The mobile User-Agent signing and request code must share.
+pub fn user_agent() -> Option<str> needs { TtlMobile } {
+    take_string(TtlMobile.user_agent())
+}
+
+pub fn close(move signer: Signer) needs { TtlMobile } {
+    let Signer { handle } = signer
+    TtlMobile.close(handle)
+}

@@ -1,0 +1,63 @@
+namespace ttl_blood
+
+test "the native boundary exposes builders and errors" {
+    provide { TtlMobile } {
+        let url = socket_url("7300000000000000001", "1234567890123456789")
+        assert url is .Some(_)
+        let .Some(text) = url else { assert false }
+        assert text.contains("room_id=7300000000000000001")
+        assert text.contains("device_id=1234567890123456789")
+        assert !text.contains("X-Bogus")
+        assert !text.contains("X-Gnarly")
+        assert user_agent() is .Some(_)
+        assert last_error().len > 0
+    }
+}
+
+test "opening with an invalid bundle reports a native error" {
+    provide { TtlMobile } {
+        match open("not javascript", Options { pinned: true }) {
+            .None => assert true,
+            .Some(signer) => {
+                close(move signer)
+                assert false
+            },
+        }
+        assert last_error().len > 0
+    }
+}
+
+test "the pinned webmssdk bundle signs a direct socket URL" {
+    provide { TtlMobile, std.sys.SystemFs, std.sys.SystemEnv } {
+        let bundle_path = std.sys.Env.var("TTL_BUNDLE") ?? "../../target/webmssdk.js"
+        assert std.sys.Fs.exists(bundle_path)?
+        let bundle = std.sys.Fs.read_text(bundle_path)?
+        match open(bundle, Options { pinned: true }) {
+            .None => assert false,
+            .Some(signer) => {
+                let .Some(unsigned) = socket_url("7300000000000000001", "1234567890123456789") else { assert false }
+                let signed = sign(signer, unsigned, .Ws)
+                close(move signer)
+                let .Some(text) = signed else { assert false }
+                assert text.contains("X-Gnarly=")
+            },
+        }
+    }
+}
+
+test "options_json escapes strings and emits every field" {
+    // Pure test binaries are environment-scrubbed before loading; using Env keeps this
+    // linkage-only test in the host lane where LD_LIBRARY_PATH can resolve the signer library.
+    provide { std.sys.SystemEnv } {
+        assert std.sys.Env.var("TTL_BLOOD_JSON_TEST_SENTINEL") is .None
+        assert json_escape("a\"b\\c\n\u{1}d") == "a\\\"b\\\\c\\n\\u0001d"
+        let options = Options {
+            user_agent: .Some("ua\"x"),
+            cookie: .Some("a\n"),
+            stored_token: .Some("xm"),
+            pinned: true,
+            timeout_ms: .Some(42),
+        }
+        assert options_json(options) == "{\"pinned\":true,\"userAgent\":\"ua\\\"x\",\"cookie\":\"a\\n\",\"xmst\":\"xm\",\"timeoutMs\":42}"
+    }
+}

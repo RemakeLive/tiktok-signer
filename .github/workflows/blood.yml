@@ -1,0 +1,63 @@
+name: blood-sdk
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.88'
+      - name: Install Clang 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build the mobile signing library
+        run: cargo build --locked --release -p ttl-sign-mobile
+      - name: Stage the Blood SDK native library
+        run: |
+          mkdir -p sdk/blood/native
+          cp target/release/libttl_sign_mobile.so sdk/blood/native/
+      - name: Fetch and verify the pinned signing bundle
+        run: |
+          curl -fsSLo target/webmssdk.js \
+            https://sf16-website-login.neutral.ttwstatic.com/obj/tiktok_web_login_static/webmssdk/1.0.0.388/webmssdk.js
+          test "$(sha256sum target/webmssdk.js | cut -d' ' -f1)" = \
+            "dee22566273d398e074df6db40f39cfd827f6b8efd6fc382de03c44c501299ac"
+      - name: Check and lint the Blood SDK
+        working-directory: sdk/blood
+        env:
+          BLOOD_CC: clang-18
+        run: |
+          blood check
+          blood lint signer.blood main.blood signer_tests.blood
+      - name: Test the Blood SDK against the real pinned bundle
+        working-directory: sdk/blood
+        env:
+          BLOOD_CC: clang-18
+          LD_LIBRARY_PATH: ${{ github.workspace }}/sdk/blood/native
+          TTL_BUNDLE: ${{ github.workspace }}/target/webmssdk.js
+        run: blood test
+      - name: Build and verify the Blood signer demo without logging a signed URL
+        working-directory: sdk/blood
+        env:
+          BLOOD_CC: clang-18
+          LD_LIBRARY_PATH: ${{ github.workspace }}/sdk/blood/native
+          TTL_BUNDLE: ${{ github.workspace }}/target/webmssdk.js
+        run: |
+          blood build -o /tmp/ttl-blood-sign
+          signed="$(/tmp/ttl-blood-sign 7300000000000000001)"
+          case "$signed" in *X-Gnarly=*) ;; *) exit 1 ;; esac
+          unset signed

@@ -1,0 +1,31 @@
+namespace ttl_blood
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    provide { TtlMobile } {
+        let bundle_path = std.sys.Env.var("TTL_BUNDLE") ?? "../../target/webmssdk.js"
+        let bundle = std.sys.Fs.read_text(bundle_path)?
+        let .Some(signer) = open(bundle, Options { user_agent: user_agent() }) else {
+            let error = last_error()
+            std.sys.Stdio.eprintln("ttl-mobile open failed: $error")
+            return 1
+        }
+        defer close(move signer)
+        let room = std.sys.Env.arg(0) ?? "7300000000000000001"
+        let .Some(unsigned) = socket_url(room) else {
+            let error = last_error()
+            std.sys.Stdio.eprintln("socket_url failed: $error")
+            return 1
+        }
+        match sign(signer, unsigned, .Ws) {
+            .Some(signed) => {
+                std.sys.Stdio.write_out("$signed\n")?
+                0
+            },
+            .None => {
+                let error = last_error()
+                std.sys.Stdio.eprintln("sign failed: $error")
+                1
+            },
+        }
+    }
+}
