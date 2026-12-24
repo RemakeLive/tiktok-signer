@@ -43,7 +43,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/nglmercer/tiktok-signer"
+repository = "https://github.com/RemakeLive/tiktok-signer"
 
 [workspace.dependencies]
 ttl-sign-core = { path = "crates/ttl-sign-core" }
