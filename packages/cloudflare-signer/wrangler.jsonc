@@ -10,7 +10,7 @@
   "vars": {
     // Public GitHub Pages demo origin. Use a local untracked `.dev.vars` file to override
     // this while developing, or exact comma-separated origins for another deployment.
-    "TTL_ALLOWED_ORIGINS": "https://nglmercer.github.io",
+    "TTL_ALLOWED_ORIGINS": "https://nglmercer.github.io,https://remakelive.github.io,https://remakelive.stream",
     "CF_SIGNER_DEBUG": "false"
     // NOTE (2026-12-09): the product signer now runs inside RemakeBackend
     // (/api/v3/signer/*, Cloud session/token or per-user API key, no shared
