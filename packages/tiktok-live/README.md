@@ -161,3 +161,12 @@ offline decode benchmark, or `node scripts/lifecycle-soak.mjs 1800` for independ
 1000/5000/20000-event/sec targets and repeated connection cleanup. These synthetic
 tools do not contact TikTok. See [configuration](../../docs/18-live-resource-configuration.md)
 and [measurements](../../docs/17-performance-audit.md).
+
+### Browser decoder
+
+After a locked install, run `npm run pack:browser` to build the decoder archive
+under `artifacts/`. Attach the archive and SHA256SUMS.txt to a GitHub release
+named `ttl-live-events-v<version>` at the matching source commit. Use a fresh
+version for every release. Consumers install the release URL directly.
+The package exposes `@remakelive/ttl-live-events/events`, `/types` and `/gen/*`.
+Transport, sessions, signing and Node dependencies stay out of this package.
