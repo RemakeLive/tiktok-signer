@@ -22,7 +22,7 @@ The only signed thing in the whole flow is the socket's query string, and the co
 TikTok's own `webmssdk` bundle — which is JavaScript. It runs in **QuickJS compiled to
 WebAssembly** (`quickjs-emscripten-core` with the `@jitl/quickjs-wasmfile-release-sync` variant),
 the same engine the Rust, Java and Android signers use, so every frontend produces the same bytes.
-The sandbox it needs (`vendor/bootstrap.js`) is a generated script, shared with those engines.
+The sandbox it needs (`dist/bootstrap.js`) is a generated script, shared with those engines.
 
 WebAssembly rather than `node:vm` or a `napi` addon: the bundle sees none of Node's globals, each
 call runs under a deadline (`timeoutMs`, default 10 s) and the context has a memory ceiling, and
@@ -120,8 +120,9 @@ npm run check              # strict type-check, build, and offline tests
 npm run listen -- @someone # live, against a room that is broadcasting now
 ```
 
-`test/signer.test.ts` also checks that `vendor/bootstrap.js` still matches the shim it is
-generated from — run `npm run sync-bootstrap` after editing `scripts/headless/shim.mjs`.
+`test/signer.test.ts` also checks that `dist/bootstrap.js` still matches the shim it is
+generated from. After editing the shim, regenerate the shared file from the repository root with
+`node scripts/headless/tools/build-bootstrap.mjs crates/ttl-sign-embedded/bootstrap.js`.
 
 ## Generated protobuf schemas
 
