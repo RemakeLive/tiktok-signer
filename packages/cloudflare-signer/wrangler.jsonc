@@ -5,7 +5,7 @@
   "workers_dev": true,
   "build": {
     "command": "node scripts/build-bootstrap.mjs",
-    "watch_dir": "../tiktok-live/vendor"
+    "watch_dir": "../../crates/ttl-sign-embedded"
   },
   "vars": {
     // Public GitHub Pages demo origin. Use a local untracked `.dev.vars` file to override
