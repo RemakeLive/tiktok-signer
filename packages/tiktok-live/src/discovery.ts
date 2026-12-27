@@ -212,6 +212,8 @@ export class Discovery {
         /// is the real total. Counting every message multiplies what the sender actually spent.
         combo: Boolean(gift.combo),
         giftType: gift.type ?? 0,
+        ...(gift.primary_effect_id === undefined ? {} : { primaryEffectId: parseId(gift.primary_effect_id) }),
+        ...(gift.duration === undefined ? {} : { duration: gift.duration }),
         iconUrl: firstUrl(gift.icon),
       });
     }

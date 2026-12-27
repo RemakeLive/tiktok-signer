@@ -8,6 +8,8 @@ export type Gift = {
   diamondCount: number;
   combo: boolean;
   giftType: number;
+  primaryEffectId?: string;
+  duration?: number;
   iconUrl: string;
 };
 
@@ -37,6 +39,15 @@ export const GiftSchema = {
       "type": "boolean"
     },
     "giftType": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "primaryEffectId": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "duration": {
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991

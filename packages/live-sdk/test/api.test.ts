@@ -85,7 +85,10 @@ test('snapshot parses initial room state and gift table', async () => {
             followerCount: 8, followingCount: 9,
           },
         },
-        gifts: [{ id: 42, name: 'Rose', describe: 'sent Rose', diamondCount: 1, combo: true, giftType: 1, iconUrl: '' }],
+        gifts: [
+          { id: 42, name: 'Rose', describe: 'sent Rose', diamondCount: 1, combo: true, giftType: 1, iconUrl: '' },
+          { id: 6104, name: 'Cap', diamondCount: 99, giftType: 4, primaryEffectId: '24243', duration: 3000 },
+        ],
       }), { status: 200 });
     },
   });
@@ -93,4 +96,7 @@ test('snapshot parses initial room state and gift table', async () => {
   const response = await api.snapshot('@creator');
   assert.equal(response.roomInfo?.title, 'Live');
   assert.equal(response.gifts?.[0]?.diamondCount, 1);
+  assert.equal(response.gifts?.[0]?.primaryEffectId, undefined);
+  assert.equal(response.gifts?.[1]?.primaryEffectId, '24243');
+  assert.equal(response.gifts?.[1]?.duration, 3000);
 });

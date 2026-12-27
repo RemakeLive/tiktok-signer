@@ -52,6 +52,8 @@ export interface GiftInfo {
   diamondCount: number;
   combo: boolean;
   giftType: number;
+  primaryEffectId?: string;
+  duration?: number;
   iconUrl: string;
 }
 
@@ -273,6 +275,9 @@ function parseSnapshotResponse(value: unknown, requestedUniqueId: string): Snaps
       diamondCount: gift.diamondCount,
       combo: gift.combo === true,
       giftType: typeof gift.giftType === 'number' ? gift.giftType : 0,
+      ...(isDigits(gift.primaryEffectId) ? { primaryEffectId: gift.primaryEffectId } : {}),
+      ...(typeof gift.duration === 'number' && Number.isSafeInteger(gift.duration) && gift.duration >= 0
+        ? { duration: gift.duration } : {}),
       iconUrl: typeof gift.iconUrl === 'string' ? gift.iconUrl : '',
     };
   });

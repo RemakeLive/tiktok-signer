@@ -12,6 +12,8 @@ export type TikTokGiftListResponse = {
         diamond_count?: number;
         combo?: boolean;
         type?: number;
+        primary_effect_id?: string | number;
+        duration?: number;
         icon?: {
           url_list?: Array<string>;
           [key: string]: unknown;
@@ -75,6 +77,27 @@ export const TikTokGiftListResponseSchema = {
                 "type": "boolean"
               },
               "type": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "x-expected": "safe non-negative integer"
+              },
+              "primary_effect_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9]+$",
+                    "x-expected": "numeric string"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ],
+                "x-expected": "numeric string or safe integer"
+              },
+              "duration": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991,
