@@ -1280,6 +1280,8 @@ async function cachedGiftList(roomId: string, cookie: string): Promise<unknown[]
   const rawGifts = data.gifts;
   const gifts = rawGifts.map((gift) => {
     const item = isRecord(gift) ? gift : {};
+    const primaryEffectId = idValue(item.primary_effect_id);
+    const duration = numberValue(item.duration);
     return {
       id: numberValue(item.id) ?? 0,
       name: stringValue(item.name) ?? '',
@@ -1287,6 +1289,8 @@ async function cachedGiftList(roomId: string, cookie: string): Promise<unknown[]
       diamondCount: numberValue(item.diamond_count) ?? 0,
       combo: item.combo === true,
       giftType: numberValue(item.type) ?? 0,
+      ...(primaryEffectId ? { primaryEffectId } : {}),
+      ...(duration !== undefined && Number.isSafeInteger(duration) && duration >= 0 ? { duration } : {}),
       iconUrl: firstUrl(item.icon),
     };
   });

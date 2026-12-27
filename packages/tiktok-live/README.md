@@ -94,6 +94,12 @@ Gifts are enriched from the room's gift table, because a repeat message omits it
 `giftName` and `diamondCount` are filled in, and `streakable` says whether summing every message
 would double-count what the sender spent.
 
+Discovery and room snapshots also retain two optional catalog fields for renderers.
+`primaryEffectId` is a decimal string. A value of `"0"` means no primary effect was listed.
+`duration` is the catalog time in milliseconds. A video may run for a different length.
+Treat the catalog as a preloading hint. An incoming gift can select a different color or
+a personalized composition. Downloading media and rendering remain host responsibilities.
+
 ## API
 
 ```js

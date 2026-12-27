@@ -21,6 +21,8 @@
               "diamond_count": { "$ref": "./common.schema.json#/$defs/count" },
               "combo": { "type": "boolean" },
               "type": { "$ref": "./common.schema.json#/$defs/count" },
+              "primary_effect_id": { "$ref": "./common.schema.json#/$defs/idOrSafeNumber" },
+              "duration": { "$ref": "./common.schema.json#/$defs/count" },
               "icon": { "$ref": "./common.schema.json#/$defs/image" }
             },
             "required": ["id"],

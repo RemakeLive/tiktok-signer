@@ -118,6 +118,25 @@ test('the gift table is keyed by id and keeps what a gift event omits', async ()
   assert.equal(rose.iconUrl, 'https://p16.tiktokcdn.com/rose.webp');
 });
 
+test('gift catalog distinguishes absent effect metadata from a zero effect ID', async () => {
+  const rows = [
+    { id: 7934, type: 4, primary_effect_id: 2996, duration: 3000 },
+    { id: 5655, type: 1, primary_effect_id: 0, duration: 1000 },
+    { id: 1, primary_effect_id: '9007199254740993' },
+    { id: 2 },
+  ];
+  const gifts = await withResponse({ status_code: 0, data: { gifts: rows } }).giftList('7300');
+  assert.equal(gifts.get('7934')?.giftType, 4);
+  assert.equal(gifts.get('7934')?.primaryEffectId, '2996');
+  assert.equal(gifts.get('7934')?.duration, 3000);
+  assert.equal(gifts.get('5655')?.primaryEffectId, '0');
+  assert.equal(gifts.get('1')?.primaryEffectId, '9007199254740993');
+  assert.ok(!Object.hasOwn(gifts.get('2')!, 'duration'));
+  assert.ok(!Object.hasOwn(gifts.get('2')!, 'primaryEffectId'));
+  const invalid = withResponse({ status_code: 0, data: { gifts: [{ id: 1, primary_effect_id: 2 ** 53 }] } });
+  await assert.rejects(() => invalid.giftList('7300'), /safe integer/);
+});
+
 test('a precision-unsafe numeric gift identifier is rejected', async () => {
   const discovery = withResponse({
     status_code: 0,

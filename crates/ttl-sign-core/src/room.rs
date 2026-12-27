@@ -328,6 +328,13 @@ pub struct Gift {
     pub combo: bool,
     /// TikTok's gift `type`. `1` is the streakable kind.
     pub gift_type: u64,
+    /// Catalog effect ID in decimal, preserving precision for JavaScript consumers.
+    /// A zero value denotes a gift without a primary effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_effect_id: Option<String>,
+    /// Catalog duration in milliseconds. Video playback may have a different length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<u32>,
     pub icon_url: String,
 }
 
@@ -365,6 +372,9 @@ pub fn parse_gift_list(raw: &str) -> Option<Vec<Gift>> {
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or_default(),
                 gift_type: number_at(gift, "type"),
+                primary_effect_id: optional_number_at(gift, "primary_effect_id")
+                    .map(|id| id.to_string()),
+                duration: optional_number_at(gift, "duration").and_then(|ms| ms.try_into().ok()),
                 icon_url: gift.get("icon").map(first_url).unwrap_or_default(),
             })
             .collect(),
@@ -384,13 +394,14 @@ fn first_url(image: &serde_json::Value) -> String {
 
 /// Counter that TikTok sends as a number in some fields and as a string in others.
 fn number_at(value: &serde_json::Value, key: &str) -> u64 {
-    let Some(field) = value.get(key) else {
-        return 0;
-    };
+    optional_number_at(value, key).unwrap_or_default()
+}
+
+fn optional_number_at(value: &serde_json::Value, key: &str) -> Option<u64> {
+    let field = value.get(key)?;
     field
         .as_u64()
         .or_else(|| field.as_str().and_then(|raw| raw.parse().ok()))
-        .unwrap_or_default()
 }
 
 /// A channel found on the exploration page.
@@ -734,6 +745,28 @@ mod tests {
         // Missing optional fields are absent, not a parse failure.
         assert_eq!(gifts[1].icon_url, "");
         assert!(!gifts[1].combo);
+    }
+
+    #[test]
+    fn gift_catalog_preserves_optional_effect_metadata() {
+        let gifts = parse_gift_list(
+            r#"{"status_code":0,"data":{"gifts":[
+            {"id":7934,"type":4,"primary_effect_id":2996,"duration":3000},
+            {"id":5655,"type":1,"primary_effect_id":0,"duration":1000},
+            {"id":1,"primary_effect_id":"9007199254740993"},
+            {"id":2}
+        ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(gifts[0].gift_type, 4);
+        assert_eq!(gifts[0].duration, Some(3000));
+        let json = serde_json::to_value(&gifts).unwrap();
+        assert_eq!(json[0]["primaryEffectId"], "2996");
+        assert_eq!(json[0]["duration"], 3000);
+        assert_eq!(json[1]["primaryEffectId"], "0");
+        assert_eq!(json[2]["primaryEffectId"], "9007199254740993");
+        assert!(json[3].get("primaryEffectId").is_none());
+        assert!(json[3].get("duration").is_none());
     }
 
     #[test]
