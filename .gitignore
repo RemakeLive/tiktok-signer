@@ -10,6 +10,7 @@
 # Generated from shim.mjs by scripts/headless/tools/build-bootstrap.mjs.
 /spikes/*/bootstrap.js
 **/node_modules
+/packages/tiktok-live/artifacts/
 /packages/tiktok-live/dist/
 /packages/tiktok-live/.test-dist/
 /packages/tiktok-live/.example-dist/

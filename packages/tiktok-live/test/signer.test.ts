@@ -78,9 +78,7 @@ test('all three products sign', needsBundle, async () => {
   }
 });
 
-// The sandbox is generated from `scripts/headless/shim.mjs`. Committing it is what lets this
-// package be installed without the repository, but it also means an edit to the shim can leave
-// this shipping last week's sandbox — signing correctly, and differently.
+// The package includes the shared sandbox so consumers can run it outside the repository.
 test('the shipped sandbox matches the shim it is generated from', async (t) => {
   const generator = path.join(HERE, '..', '..', '..', 'scripts', 'headless', 'tools', 'build-bootstrap.mjs');
   if (!fs.existsSync(generator)) {
@@ -93,7 +91,7 @@ test('the shipped sandbox matches the shim it is generated from', async (t) => {
   assert.equal(
     fs.readFileSync(temporary, 'utf8'),
     fs.readFileSync(BOOTSTRAP_PATH, 'utf8'),
-    'vendor/bootstrap.js is stale — run `npm run sync-bootstrap`',
+    'Rebuild the shared embedded bootstrap and run npm run build',
   );
   fs.rmSync(temporary, { force: true });
 });

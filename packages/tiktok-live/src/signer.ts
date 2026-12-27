@@ -3,7 +3,7 @@
 // The socket URL's query is signed by TikTok's own `webmssdk` bundle. The bundle runs in QuickJS —
 // the same engine every other part of this project signs with — compiled to WebAssembly
 // (`quickjs-emscripten`), so there is still nothing native to build or install. What the bundle
-// needs is a browser-shaped environment, and `vendor/bootstrap.js` is exactly that: the sandbox
+// needs is a browser-shaped environment, and `dist/bootstrap.js` is exactly that: the sandbox
 // from `scripts/headless`, flattened into one script that installs its own platform. The same file
 // runs in the Rust engine, and both are checked byte for byte against the signatures recorded in
 // `fixtures/research/pinned-signatures-1.0.0.388.json`.
@@ -44,8 +44,8 @@ import { USER_AGENT } from './session.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-/// The sandbox. Generated from `scripts/headless/shim.mjs`; see `npm run sync-bootstrap`.
-export const BOOTSTRAP_PATH = path.join(HERE, '..', 'vendor', 'bootstrap.js');
+/// The build packages the same sandbox as ttl-sign-embedded.
+export const BOOTSTRAP_PATH = path.join(HERE, 'bootstrap.js');
 
 /// The bundle is TikTok's, a public static asset, and deliberately not vendored. This is the
 /// version this package was measured against; `player-audit.mjs` in the repository is what notices

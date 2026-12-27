@@ -23,6 +23,9 @@ jobs:
       - name: Check Node LIVE package
         working-directory: packages/tiktok-live
         run: npm run check
+      - name: Package the browser decoder
+        working-directory: packages/tiktok-live
+        run: node scripts/pack-browser.mjs
       - name: Check broker-backed Node SDK
         working-directory: packages/live-sdk
         run: |
