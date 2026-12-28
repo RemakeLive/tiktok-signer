@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TikTools Studio</string>
+    <string name="app_name">RemakeLive Studio</string>
 
     <!-- Tabs. -->
     <string name="tab_events">Events</string>
@@ -203,7 +203,7 @@
     <string name="settings_developer">Developer</string>
     <string name="diagnostics">Diagnostics</string>
     <string name="diagnostics_summary">Native version, connection, logs and export</string>
-    <string name="about_product_name">TikTools Studio</string>
+    <string name="about_product_name">RemakeLive Studio</string>
     <string name="about_version">1.2.0 · Android · Rust QuickJS core</string>
     <string name="diagnostics_native">Native</string>
     <string name="diagnostics_copy">Copy diagnostics</string>
@@ -326,7 +326,7 @@
     <string name="speech_model_download_hint">Download the offline voice model</string>
     <string name="speech_download_canceled">Download canceled</string>
     <string name="speech_download_failed">Download failed</string>
-    <string name="speech_test_line">TikTools Studio ready.</string>
+    <string name="speech_test_line">RemakeLive Studio ready.</string>
     <string name="speech_chat_default_prefix">says</string>
     <string name="speech_sent">sent</string>
     <string name="speech_gift_fallback">a gift</string>

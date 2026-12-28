@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TikTools Studio</string>
+    <string name="app_name">RemakeLive Studio</string>
     <string name="tab_events">Eventos</string>
     <string name="tab_points">Puntos</string>
     <string name="tab_actions">Acciones</string>
@@ -189,7 +189,7 @@
     <string name="settings_developer">Desarrollador</string>
     <string name="diagnostics">Diagnóstico</string>
     <string name="diagnostics_summary">Versión nativa, conexión, registros y exportación</string>
-    <string name="about_product_name">TikTools Studio</string>
+    <string name="about_product_name">RemakeLive Studio</string>
     <string name="about_version">1.2.0 · Android · núcleo Rust QuickJS</string>
     <string name="diagnostics_native">Nativo</string>
     <string name="diagnostics_copy">Copiar diagnóstico</string>
@@ -308,7 +308,7 @@
     <string name="speech_model_download_hint">Descarga el modelo de voz sin conexión</string>
     <string name="speech_download_canceled">Descarga cancelada</string>
     <string name="speech_download_failed">Error al descargar</string>
-    <string name="speech_test_line">TikTools Studio está listo.</string>
+    <string name="speech_test_line">RemakeLive Studio está listo.</string>
     <string name="speech_chat_default_prefix">dice</string>
     <string name="speech_sent">envió</string>
     <string name="speech_gift_fallback">un regalo</string>
