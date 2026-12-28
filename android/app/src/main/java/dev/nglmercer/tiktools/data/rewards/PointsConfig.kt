@@ -3,7 +3,7 @@ package dev.nglmercer.tiktools.data.rewards
 import dev.nglmercer.tiktools.core.model.LiveEvent
 
 /**
- * Points rates per event category, mirroring TikTools desktop (`PointsConfig`): one rate plus an
+ * Points rates per event category, mirroring RemakeLive Studio desktop (`PointsConfig`): one rate plus an
  * enable flag per trigger, points per level, and a currency name. Persisted in DataStore; the
  * viewer balances live in SQLite.
  */

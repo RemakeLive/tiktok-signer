@@ -1,4 +1,4 @@
-# TikTools Studio for Android
+# RemakeLive Studio for Android
 
 A Jetpack Compose / Material 3 studio for TikTok LIVE. The Android app owns
 its session, event history, HTTP automations, rewards, and speech controls.
